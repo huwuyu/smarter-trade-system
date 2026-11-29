@@ -1,0 +1,325 @@
+"""全市场选股扫描（沪深，不含科创板）。
+
+流程：
+1. 从 data/stock_universe.csv 取沪深 A 股（60/00/30 开头，剔除 688/689）
+2. 腾讯批量行情（每批 80 只）→ 按涨幅/量比/成交额初筛
+3. 对前 N 只拉日线，跑 signal_engine v2 → 只保留买点/偏多
+4. 生成带「选股原因 + 建议仓位 + 止损」的推送文案
+"""
+from __future__ import annotations
+
+import json
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import pandas as pd
+import requests
+
+HERE = Path(__file__).resolve().parent
+UNIVERSE_FILE = HERE / "data" / "stock_universe.csv"
+
+_HEADERS = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
+_BATCH = 80
+_CACHE: Dict[str, Any] = {"ts": 0.0, "quotes": {}}
+
+
+def _allowed(code: str, exclude_gem: bool = True) -> bool:
+    """沪深主板 + 中小板；默认排除科创板 688/689 与创业板 300/301。"""
+    code = str(code).zfill(6)
+    if code.startswith(("688", "689")):
+        return False
+    if exclude_gem and code.startswith(("300", "301")):
+        return False
+    return code[:2] in ("60", "00", "30")
+
+
+def load_universe(limit: Optional[int] = None,
+                  exclude_gem: bool = True) -> List[Dict[str, str]]:
+    if not UNIVERSE_FILE.exists():
+        return []
+    df = pd.read_csv(UNIVERSE_FILE, dtype=str)
+    df = df[df["类型"] == "股票"]
+    rows = []
+    for _, r in df.iterrows():
+        code = str(r["代码"]).zfill(6)
+        name = str(r["名称"])
+        if not _allowed(code, exclude_gem=exclude_gem):
+            continue
+        if "ST" in name.upper() or "退" in name:
+            continue
+        rows.append({"code": code, "name": name})
+        if limit and len(rows) >= limit:
+            break
+    return rows
+
+
+def _tx_symbol(code: str) -> str:
+    return ("sh" if code.startswith("6") else "sz") + code
+
+
+def fetch_quotes(codes: List[str]) -> Dict[str, Dict[str, Any]]:
+    out: Dict[str, Dict[str, Any]] = {}
+    for i in range(0, len(codes), _BATCH):
+        chunk = codes[i: i + _BATCH]
+        url = "https://qt.gtimg.cn/q=" + ",".join(_tx_symbol(c) for c in chunk)
+        try:
+            resp = requests.get(url, timeout=10, headers=_HEADERS)
+            resp.encoding = "gbk"
+            for line in resp.text.strip().split(";"):
+                if "=" not in line:
+                    continue
+                body = line.split("=", 1)[1].strip().strip('"')
+                f = body.split("~")
+                if len(f) < 50:
+                    continue
+                code = str(f[2]).zfill(6)
+                out[code] = {
+                    "name": f[1], "price": _f(f[3]), "pct": _f(f[32]),
+                    "amount": _f(f[37]) * 1e4 if _f(f[37]) else None,  # 万元 → 元
+                    "float_mv": _f(f[44]),  # 流通市值（亿元）
+                    "high": _f(f[33]), "low": _f(f[34]),
+                    "open": _f(f[5]), "volume": _f(f[6]),  # 成交量（手）
+                    "prev_close": _f(f[4]),  # 昨收，点火算法算 VWAP/开盘幅度要用
+                    "vr": _f(f[49]), "turnover": _f(f[38]),
+                }
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def _f(value: Any) -> Optional[float]:
+    try:
+        v = float(value)
+        return v
+    except (TypeError, ValueError):
+        return None
+
+
+def screen(
+    quotes: Dict[str, Dict[str, Any]],
+    min_amount: float = 1.5e8,
+    min_pct: float = 1.5,
+    max_pct: float = 7.0,   # 历史复测：>7% 的票 5 日平均 -0.87%，追高最伤
+    min_vr: float = 1.2,
+    min_price: float = 2.0,
+    max_retrace: float = 0.40,
+    vwap_tolerance: float = 0.998,
+    top: int = 15,
+) -> List[Dict[str, Any]]:
+    rows = []
+    for code, q in quotes.items():
+        price, pct, amount, vr = q.get("price"), q.get("pct"), q.get("amount"), q.get("vr")
+        if None in (price, pct, amount):
+            continue
+        if price < min_price or amount < min_amount:
+            continue
+        if pct < min_pct or pct > max_pct:
+            continue
+        if vr is None or vr < min_vr:
+            continue
+        high, low, vol = q.get("high"), q.get("low"), q.get("volume")
+        # 上影线回吐：冲高后回吐超过 40% 日内振幅 → 假突破
+        retrace = None
+        if high and low and high > low:
+            retrace = (high - price) / (high - low)
+            if retrace > max_retrace:
+                continue
+        # 分时均价（成交额/成交量）校验：现价必须站在均价上方
+        vwap = None
+        if vol and vol > 0:
+            vwap = amount / (vol * 100)
+            if price < vwap * vwap_tolerance:
+                continue
+        score = pct * 2 + (vr - 1) * 3 + min(amount / 1e9, 5)
+        rows.append({**q, "code": code, "score": score,
+                     "retrace": round(retrace, 3) if retrace is not None else None,
+                     "vwap": round(vwap, 3) if vwap else None})
+    rows.sort(key=lambda r: r["score"], reverse=True)
+    return rows[:top]
+
+
+def _index_pct() -> Optional[float]:
+    try:
+        import signal_engine as se
+        df = se.fetch_index_daily()
+        if df is None or len(df) < 2:
+            return None
+        return (float(df["close"].iloc[-1]) / float(df["close"].iloc[-2]) - 1) * 100
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def analyze(code: str, quote: Dict[str, Any], quotes: Optional[Dict[str, Any]] = None,
+            index_pct: Optional[float] = None,
+            fund: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """拉日线跑 v2，返回带原因的买点。"""
+    import app
+    import signal_engine as se
+
+    end = date.today().strftime("%Y%m%d")
+    start = (date.today() - timedelta(days=420)).strftime("%Y%m%d")
+    try:
+        payload = app._fetch_history(code, start, end, "qfq")
+        if not payload.get("ok") or payload["data"] is None or payload["data"].empty:
+            return None
+        df = app.calculate_indicators(app._normalize_history(payload["data"]))
+        r = se.evaluate(df, len(df) - 1, code=code, base_fn=app.evaluate_trade_signal)
+    except Exception:  # noqa: BLE001
+        return None
+    data_date = df["日期"].iloc[-1].strftime("%Y-%m-%d") if "日期" in df.columns else ""
+    if r.get("base_signal") != "买点信号":
+        return None
+    # 乖离率风控：离 MA20 太远的票不追
+    try:
+        ma20 = float(df["MA20"].iloc[-1])
+        bias = float(df["收盘"].iloc[-1]) / ma20 - 1
+        if bias > 0.08:
+            return None
+    except Exception:  # noqa: BLE001
+        bias = None
+    # 只剔除「个股自身」的否决（跌停/公告/相对强度），市场层面的降级保留为观察
+    stock_veto = [v for v in (r.get("vetoes") or [])
+                  if not any(k in str(v) for k in ("市场", "中长期", "跑输指数"))]
+    if stock_veto:
+        return None
+    # 量比大 + 主力净流出 → 典型派发，直接放弃
+    if fund and (fund.get("main_net") or 0) < 0 and (quote.get("vr") or 0) >= 4:
+        return None
+
+    reasons = [str(x).split("（")[0] for x in (r.get("reasons") or [])][:3]
+    bits = []
+    if r.get("rs20") is not None:
+        bits.append(f"20日相对上证 {r['rs20']:+.1f}pp")
+    if quote.get("vr"):
+        bits.append(f"量比 {quote['vr']:.1f}")
+    if quote.get("pct") is not None:
+        bits.append(f"今日 {quote['pct']:+.2f}%")
+    reason = "；".join(reasons + bits)
+
+    import margin_data as md
+    margin = md.describe(code, quote.get("float_mv"), quote.get("amount"))
+    position = r.get("position") or 0.0
+    if margin.get("available"):
+        position = round(position * margin.get("multiplier", 1.0), 3)
+    industry = {"available": False}
+    if quotes:
+        try:
+            import industry_map as im
+            industry = im.strength(code, quotes, index_pct)
+        except Exception:  # noqa: BLE001
+            industry = {"available": False}
+
+    return {
+        "code": code, "name": quote.get("name") or code,
+        "industry": industry,
+        "price": quote.get("price"), "pct": quote.get("pct"),
+        "signal": r["signal"], "base_signal": r.get("base_signal"), "score": r["score"],
+        "position": position, "stop": r["stop_loss"],
+        "margin": margin, "float_mv": quote.get("float_mv"),
+        "data_date": data_date,
+        "chase_risk": bool(quote.get("pct") and quote["pct"] >= 6.0),
+        "bias20": round(bias * 100, 1) if bias is not None else None,
+        "retrace": quote.get("retrace"), "vwap": quote.get("vwap"),
+        "fund": fund,
+        "strength": r.get("strength"), "reason": reason,
+        "regime": r.get("regime"),
+        "vetoes": r.get("vetoes") or [],
+    }
+
+
+def message_for(pick: Dict[str, Any]) -> str:
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    lines = [
+        f"【STS 选股】{now}",
+        f"{pick['name']}（{pick['code']}）{pick['price']:.2f}　{pick['pct']:+.2f}%",
+        f"数据截至：{pick.get('data_date') or '—'}",
+        f"信号：{pick['signal']}（评分 {pick['score']:+d}，强度 {pick['strength']}）",
+        f"选股原因：{pick['reason']}",
+        (f"建议仓位：{pick['position'] * 100:.1f}%（止损 {pick['stop']}）"
+         if pick.get("position") else "建议：观察（市场状态偏弱，暂不开仓）"),
+    ]
+    mg = pick.get("margin") or {}
+    if mg.get("available"):
+        name = "自由流通市值" if mg.get("basis") == "free" else "流通市值"
+        extra = f"，自由流通比例 {mg['free_ratio'] * 100:.0f}%" if mg.get("free_ratio") else ""
+        txt = (f"融资：余额 {mg['balance_yi']:.1f} 亿（占{name} {mg['ratio']}%{extra}）"
+               f" · 今日融资买入 {mg['buy_yi']:.1f} 亿")
+        if mg.get("delta5") is not None:
+            txt += f" · 近5日 {mg['delta5']:+.1f}%"
+        lines.append(txt)
+        if mg.get("level") in ("high", "mid"):
+            lines.append(f"⚠️ {mg['label']}，杠杆资金会放大涨跌，仓位已按 ×{mg['multiplier']} 压缩")
+    else:
+        lines.append("融资：非两融标的或数据未更新")
+    try:
+        import fund_flow as _ff
+        lines.append(_ff.describe(pick.get("fund")))
+        if pick.get("fund") and (pick["fund"].get("main_net") or 0) < 0:
+            lines.append("⚠️ 主力资金净流出，注意派发风险")
+    except Exception:  # noqa: BLE001
+        pass
+    ind = pick.get("industry") or {}
+    if ind.get("available"):
+        tag = "共振" if ind.get("resonance") else "孤立脉冲"
+        txt = f"行业：{ind['industry']} 今日 {ind['industry_pct']:+.2f}%"
+        if ind.get("ret5") is not None:
+            tag5 = "共振" if (ind.get("excess5") or 0) >= 0 else "孤立"
+            txt += f"｜5日 {ind['ret5']:+.2f}%"
+            if ind.get("excess5") is not None:
+                txt += f"（超额 {ind['excess5']:+.2f}pp，{tag5}）"
+        else:
+            txt += f"（上证 {ind['index_pct']:+.2f}%，超额 {ind['excess']:+.2f}pp，{tag}）"
+        lines.append(txt)
+    shape = []
+    if pick.get("retrace") is not None:
+        shape.append(f"上影回吐 {pick['retrace'] * 100:.0f}%")
+    if pick.get("vwap") and pick.get("price"):
+        shape.append(f"现价/均价 {(pick['price'] / pick['vwap'] - 1) * 100:+.1f}%")
+    if pick.get("bias20") is not None:
+        shape.append(f"偏离MA20 {pick['bias20']:+.1f}%")
+    if shape:
+        lines.append("形态：" + " | ".join(shape))
+    if pick.get("chase_risk"):
+        lines.append(f"⚠️ 当日已涨 {pick['pct']:.1f}%，次日追高风险偏高")
+    if pick.get("vetoes"):
+        lines.append("风险提示：" + "；".join(pick["vetoes"][:2]))
+    lines.append(f"市场：{pick.get('regime')}")
+    return "\n".join(lines)
+
+
+def scan_picks(top: int = 3, shortlist: int = 15, limit_universe: Optional[int] = None,
+               budget_seconds: float = 60.0,
+               exclude_gem: bool = True) -> List[Dict[str, Any]]:
+    universe = load_universe(limit=limit_universe, exclude_gem=exclude_gem)
+    codes = [u["code"] for u in universe]
+    quotes = fetch_quotes(codes)
+    candidates = screen(quotes, top=shortlist)
+    picks = []
+    deadline = time.time() + budget_seconds
+    idx_pct = _index_pct()
+    import fund_flow as _ff
+    for c in candidates:
+        if time.time() > deadline:
+            break
+        try:
+            fund = _ff.fetch(c["code"])
+        except Exception:  # noqa: BLE001
+            fund = None
+        p = analyze(c["code"], c, quotes=quotes, index_pct=idx_pct, fund=fund)
+        if p:
+            picks.append(p)
+    picks.sort(key=lambda p: (p["signal"] == "买点信号", p["score"], p["strength"] or 0), reverse=True)
+    return picks[:top]
+
+
+if __name__ == "__main__":
+    import sys
+
+    t0 = time.time()
+    picks = scan_picks(top=5)
+    print(f"扫描耗时 {time.time() - t0:.1f}s，入选 {len(picks)} 只\n")
+    for p in picks:
+        print(message_for(p))
+        print("-" * 40)

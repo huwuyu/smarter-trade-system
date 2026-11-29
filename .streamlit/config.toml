@@ -1,0 +1,11 @@
+# Streamlit 本地运行配置
+[server]
+headless = true
+address = "127.0.0.1"
+port = 8501
+
+[browser]
+gatherUsageStats = false
+
+[global]
+developmentMode = false

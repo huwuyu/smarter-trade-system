@@ -1,0 +1,13 @@
+# STS — Smarter Trade System 依赖清单
+# 安装：pip install -r requirements.txt
+streamlit>=1.47
+akshare>=1.16
+plotly>=5.20
+pandas>=2.0
+numpy>=1.26
+requests>=2.31
+rapidocr-onnxruntime>=1.3
+streamlit-searchbox>=0.1.24
+pypinyin>=0.50
+
+streamlit-autorefresh>=1.0
