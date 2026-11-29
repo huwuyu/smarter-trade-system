@@ -165,7 +165,14 @@ def analyze(code: str, quote: Dict[str, Any], quotes: Optional[Dict[str, Any]] =
         if not payload.get("ok") or payload["data"] is None or payload["data"].empty:
             return None
         df = app.calculate_indicators(app._normalize_history(payload["data"]))
-        r = se.evaluate(df, len(df) - 1, code=code, base_fn=app.evaluate_trade_signal)
+        try:
+            regime_detail = se.index_regime() or {}
+        except Exception:  # noqa: BLE001
+            regime_detail = {}
+        r = se.evaluate(
+            df, len(df) - 1, code=code, base_fn=app.evaluate_trade_signal,
+            regime=regime_detail,
+        )
     except Exception:  # noqa: BLE001
         return None
     data_date = df["日期"].iloc[-1].strftime("%Y-%m-%d") if "日期" in df.columns else ""
@@ -180,8 +187,10 @@ def analyze(code: str, quote: Dict[str, Any], quotes: Optional[Dict[str, Any]] =
     except Exception:  # noqa: BLE001
         bias = None
     # 只剔除「个股自身」的否决（跌停/公告/相对强度），市场层面的降级保留为观察
+    market_veto = [v for v in (r.get("vetoes") or [])
+                   if any(k in str(v) for k in ("市场", "中长期"))]
     stock_veto = [v for v in (r.get("vetoes") or [])
-                  if not any(k in str(v) for k in ("市场", "中长期", "跑输指数"))]
+                  if v not in market_veto]  # 含跑输指数/跌停/公告：直接放弃
     if stock_veto:
         return None
     # 量比大 + 主力净流出 → 典型派发，直接放弃
@@ -203,6 +212,8 @@ def analyze(code: str, quote: Dict[str, Any], quotes: Optional[Dict[str, Any]] =
     position = r.get("position") or 0.0
     if margin.get("available"):
         position = round(position * margin.get("multiplier", 1.0), 3)
+    if market_veto:
+        position = 0.0  # 市场层否决：只观察，不再给仓位
     industry = {"available": False}
     if quotes:
         try:
@@ -225,6 +236,8 @@ def analyze(code: str, quote: Dict[str, Any], quotes: Optional[Dict[str, Any]] =
         "fund": fund,
         "strength": r.get("strength"), "reason": reason,
         "regime": r.get("regime"),
+        "regime_detail": regime_detail,
+        "market_veto": market_veto,
         "vetoes": r.get("vetoes") or [],
     }
 
@@ -238,7 +251,10 @@ def message_for(pick: Dict[str, Any]) -> str:
         f"信号：{pick['signal']}（评分 {pick['score']:+d}，强度 {pick['strength']}）",
         f"选股原因：{pick['reason']}",
         (f"建议仓位：{pick['position'] * 100:.1f}%（止损 {pick['stop']}）"
-         if pick.get("position") else "建议：观察（市场状态偏弱，暂不开仓）"),
+         if pick.get("position")
+         else ("建议：仅观察（市场层风险未解除，禁止开新仓）"
+               if pick.get("market_veto")
+               else "建议：观察（市场状态偏弱，暂不开仓）")),
     ]
     mg = pick.get("margin") or {}
     if mg.get("available"):
@@ -285,7 +301,16 @@ def message_for(pick: Dict[str, Any]) -> str:
         lines.append(f"⚠️ 当日已涨 {pick['pct']:.1f}%，次日追高风险偏高")
     if pick.get("vetoes"):
         lines.append("风险提示：" + "；".join(pick["vetoes"][:2]))
-    lines.append(f"市场：{pick.get('regime')}")
+    rd = pick.get("regime_detail") or {}
+    _trend_veto = any("中长期" in str(v) for v in (pick.get("market_veto") or []))
+    if _trend_veto and rd.get("close") and rd.get("ma60"):
+        slope = rd.get("ma20_slope")
+        lines.append(
+            f"大盘：指数 {rd['close']:.0f} / MA60 {rd['ma60']:.0f}"
+            + (f"，MA60 20日斜率 {slope:+.1f}%" if slope is not None else "")
+            + f"（截至 {rd.get('as_of') or '—'}）"
+        )
+    lines.append(f"市场状态：{pick.get('regime')}")
     return "\n".join(lines)
 
 

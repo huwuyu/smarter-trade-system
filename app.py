@@ -109,7 +109,14 @@ except Exception:  # noqa: BLE001
     SIGNAL_ENGINE_AVAILABLE = False
 
 try:
-    import ignition as coil_engine  # 盘前蓄势池 + 盘中点火
+    import entry_rules as entry  # 起爆/低吸规则（五日位置 + 两级预警 + 风控）
+    ENTRY_RULES_AVAILABLE = True
+except Exception:  # noqa: BLE001
+    entry = None  # type: ignore
+    ENTRY_RULES_AVAILABLE = False
+
+try:
+    import ignition as coil_engine  # 盘前蓄势池（建池 / 读写）
     COIL_ENGINE_AVAILABLE = True
 except Exception:  # noqa: BLE001
     coil_engine = None  # type: ignore
@@ -5207,7 +5214,7 @@ def _format_digest(rows: Dict[str, Dict[str, Any]], hold: List[str], watch: List
 
 
 # ---------------------------------------------------------------------------
-# 盘前蓄势池 + 盘中点火：先筛五日形态，盘中轻微点火就报
+# 盘前蓄势池 + 盘中起爆：五日定位置，当日抓拐点，资金/大盘一票否决
 # ---------------------------------------------------------------------------
 _COIL_BUILD_LOCK = threading.Lock()
 _COIL_BUILD: Dict[str, Any] = {
@@ -5216,18 +5223,37 @@ _COIL_BUILD: Dict[str, Any] = {
 }
 
 
-def _coil_params(config: Dict[str, Any]) -> Dict[str, Any]:
-    p = dict(coil_engine.DEFAULTS) if coil_engine else {}
-    if not p:
-        return p
-    p["coil_min_score"] = float(config.get("coil_min_score") or p["coil_min_score"])
-    p["ignition_vr"] = float(config.get("ignition_vr") or p["ignition_vr"])
-    p["ignition_max_pct"] = float(config.get("ignition_max_pct") or p["ignition_max_pct"])
-    p["ignition_min_pct"] = float(config.get("ignition_min_pct") or p["ignition_min_pct"])
-    p["ignition_cooldown_min"] = float(
-        config.get("ignition_cooldown_min") or p["ignition_cooldown_min"]
-    )
-    return p
+def _entry_rules(config: Dict[str, Any]) -> entry.EntryRules:
+    """监控配置 → 起爆规则参数（所有阈值集中在 entry_rules.EntryRules）。"""
+    return entry.rules_from_config(config)
+
+
+_WATCH_SETUP_CACHE: Dict[str, Dict[str, Any]] = {}
+
+
+def _watch_setup(code: str, rules: "entry.EntryRules") -> Optional[Dict[str, Any]]:
+    """持仓/自选票的五日位置（每天算一次，供两级预警确定动态阈值）。"""
+    if entry is None:
+        return None
+    day = date.today().isoformat()
+    hit = _WATCH_SETUP_CACHE.get(code)
+    if hit and hit.get("day") == day:
+        return hit.get("data")
+    data: Optional[Dict[str, Any]] = None
+    try:
+        end = date.today().strftime("%Y%m%d")
+        start = (date.today() - timedelta(days=420)).strftime("%Y%m%d")
+        payload = _fetch_history(code, start, end, "qfq")
+        if payload.get("ok") and payload.get("data") is not None and not payload["data"].empty:
+            df = entry.prepare_frame(_normalize_history(payload["data"]))
+            now = datetime.now()
+            as_of = now.date() if now.hour * 60 + now.minute < 15 * 60 else None
+            metrics = entry.five_day_metrics(df, rules, as_of=as_of)
+            data = entry.five_day_check(metrics, rules)
+    except Exception:  # noqa: BLE001
+        data = None
+    _WATCH_SETUP_CACHE[code] = {"day": day, "data": data}
+    return data
 
 
 def _next_trade_day(day: date) -> date:
@@ -5279,7 +5305,7 @@ def _coil_history(
         payload = _fetch_history(code, start, end, "qfq")
         if not payload.get("ok") or payload.get("data") is None or payload["data"].empty:
             return df
-        return coil_engine.prepare_frame(_normalize_history(payload["data"])) or df
+        return entry.prepare_frame(_normalize_history(payload["data"])) or df
     except Exception:  # noqa: BLE001
         return df
 
@@ -5381,7 +5407,8 @@ def _coil_candidate_codes(
 
 def _coil_build_job(config: Dict[str, Any], for_date: date) -> None:
     try:
-        params = _coil_params(config)
+        rules = _entry_rules(config)
+        params = entry.rules_to_dict(rules)
         codes, names = _coil_candidate_codes(config)
         with _COIL_BUILD_LOCK:
             _COIL_BUILD.update({"status": "running", "total": len(codes),
@@ -5409,6 +5436,13 @@ def _coil_build_job(config: Dict[str, Any], for_date: date) -> None:
                 except Exception:  # noqa: BLE001
                     pass
             if fetches >= budget_fetches or time.monotonic() > deadline - 5:
+                # 没预算联网时，过期太久的缓存宁可不用
+                if cached is not None and len(cached):
+                    try:
+                        if pd.Timestamp(cached["日期"].iloc[-1]).date() < required - timedelta(days=4):
+                            return None
+                    except Exception:  # noqa: BLE001
+                        return None
                 return cached
             fetches += 1
             df = _coil_history(code, allow_fetch=True, required=required)
@@ -5429,7 +5463,7 @@ def _coil_build_job(config: Dict[str, Any], for_date: date) -> None:
         partial: List[Dict[str, Any]] = []
 
         def on_item(item: Dict[str, Any]) -> None:
-            """找到一个就先落盘一个，开盘头几分钟也能开始点火。"""
+            """找到一个就先落盘一个，开盘头几分钟就能开始判起爆。"""
             partial.append(item)
             coil_engine.save_pool({
                 "for_date": for_date.isoformat(),
@@ -5442,7 +5476,7 @@ def _coil_build_job(config: Dict[str, Any], for_date: date) -> None:
             })
 
         result = coil_engine.build_rows(
-            codes, hist, params=params, names=names, as_of=as_of,
+            codes, hist, rules=rules, names=names, as_of=as_of,
             deadline=deadline, progress=progress, on_item=on_item,
         )
         # 缓存里只有代码的票，补一次批量行情拿名称（一次请求，很便宜）
@@ -5600,8 +5634,7 @@ def _monitor_loop(config: Dict[str, Any], state: _MonitorState) -> None:
                         and str(_pool.get("for_date") or "") == _today
                         and _COIL_BUILD.get("status") != "running"):
                     _pool_msg = coil_engine.pool_message(
-                        _pool,
-                        vr=float(_coil_params(config).get("ignition_vr", 1.8)),
+                        _pool, rules=_entry_rules(config)
                     )
                     try:
                         _send_bot_message(
@@ -5635,9 +5668,15 @@ def _monitor_loop(config: Dict[str, Any], state: _MonitorState) -> None:
         watch_codes = _watch_codes(config)
         codes = list(watch_codes)
         watch_set = set(watch_codes)
+        rules = _entry_rules(config) if entry is not None else None
+        regime: Optional[Dict[str, Any]] = None
+        if sig2 is not None:
+            try:
+                regime = sig2.index_regime()
+            except Exception:  # noqa: BLE001
+                regime = None
         coil_pool: Dict[str, Any] = {}
         coil_index: Dict[str, Dict[str, Any]] = {}
-        coil_params = _coil_params(config)
         if coil_engine is not None and bool(config.get("ignition_enabled", True)):
             try:
                 coil_pool = coil_engine.load_pool()
@@ -5665,71 +5704,106 @@ def _monitor_loop(config: Dict[str, Any], state: _MonitorState) -> None:
             price = _positive_float(quote.get("最新"))
             chg = _safe_float(quote.get("涨幅"))
             chg_text = f"{chg:+.2f}%" if chg is not None else "—"
+            _entry_recent = False
+            with state.lock:
+                _last_entry = max(
+                    (
+                        float(state.last_alert_at.get((code, "entry", act), 0.0))
+                        for act in ("buy", "observe", "overheat")
+                    ),
+                    default=0.0,
+                )
+                _entry_recent = (time.time() - _last_entry) < 30 * 60
 
-            # ---- 点火：池内票只要出现「小幅高开/回踩不破 + 量比放大」就报，
-            #      不再等日阈值（低波动票的日阈值常是 2%–3%，等到了已经晚了）----
-            if coil_index and code in coil_index and price is not None:
+            # ---- 起爆 / 低吸：五日定位置 + 当日拐点 + 资金/大盘否决 ----
+            _entry_sent = False
+            if entry is not None and price is not None:
+                setup = coil_index.get(code)
+                if setup is None and code in watch_set:
+                    setup = _watch_setup(code, rules)
                 try:
-                    ig_sig = coil_engine.ignition_signal(
-                        quote, coil_index[code], params=coil_params, now=datetime.now()
-                    )
-                    if ig_sig.get("fired") and _alert_allowed(
-                        (code, "ignition"),
-                        state,
-                        cooldown_seconds=int(
-                            float(coil_params.get("ignition_cooldown_min", 30)) * 60
-                        ),
-                    ):
-                        item = {
-                            **coil_index[code],
-                            "name": coil_index[code].get("name") or name,
-                        }
-                        ig_message = coil_engine.ignition_message(item, ig_sig)
+                    trig = entry.intraday_trigger(quote, setup, rules, datetime.now())
+                    fund = None
+                    # 只有「五日通过 + 一级触发」才查资金，避免给几百只池内票打接口
+                    if trig.get("level") == 1 and setup and setup.get("passed"):
                         try:
-                            _send_bot_message(
-                                config.get("bot_kind", "自定义 Webhook"),
-                                config.get("webhook", ""),
-                                ig_message,
-                                config.get("bot_secret", ""),
+                            import fund_flow as _ff
+                            fund = _ff.fetch(code)
+                        except Exception:  # noqa: BLE001
+                            fund = None
+                    decision = entry.decide(
+                        quote, setup, fund, regime, rules, datetime.now()
+                    )
+                    action = str(decision.get("action") or "none")
+                    if action in ("buy", "observe", "overheat"):
+                        cooldown = max(5, int(rules.cooldown_min)) * 60
+                        if _alert_allowed(
+                            (code, "entry", action), state, cooldown_seconds=cooldown
+                        ):
+                            message = entry.entry_message(
+                                decision, code, name, setup, datetime.now(), rules
                             )
-                            _log_push("点火", code, True)
+                            if message:
+                                try:
+                                    _send_bot_message(
+                                        config.get("bot_kind", "自定义 Webhook"),
+                                        config.get("webhook", ""),
+                                        message,
+                                        config.get("bot_secret", ""),
+                                    )
+                                    _log_push(
+                                        "过热" if action == "overheat" else "起爆",
+                                        code, True,
+                                    )
+                                    with state.lock:
+                                        state.alerts.append(
+                                            {"time": now, "message": message}
+                                        )
+                                        state.alerts = state.alerts[-50:]
+                                    _entry_sent = True
+                                except Exception as exc:  # noqa: BLE001
+                                    _log_push(
+                                        "起爆", code, False, _human_error(exc)
+                                    )
+                                    with state.lock:
+                                        state.last_error = (
+                                            "起爆推送失败：" + _human_error(exc)
+                                        )
+                    elif action == "reject":
+                        gate = decision.get("gate") or {}
+                        if _alert_allowed(
+                            (code, "entry_reject"), state, cooldown_seconds=3600
+                        ):
+                            reasons = "；".join((gate.get("reasons") or [])[:2])
+                            _log_push("起爆拦截", code, True, reasons)
                             with state.lock:
-                                state.alerts.append({"time": now, "message": ig_message})
+                                state.alerts.append({
+                                    "time": now,
+                                    "message": f"【STS 拦截】{name}（{code}）{reasons or '未通过风控'}",
+                                })
                                 state.alerts = state.alerts[-50:]
-                        except Exception as exc:  # noqa: BLE001
-                            _log_push("点火", code, False, _human_error(exc))
-                            with state.lock:
-                                state.last_error = "点火推送失败：" + _human_error(exc)
                 except Exception as exc:  # noqa: BLE001
                     with state.lock:
-                        state.last_error = "点火判断失败：" + _human_error(exc)
+                        state.last_error = "起爆判断失败：" + _human_error(exc)
+            if _entry_sent:
+                _entry_recent = True
 
+            # ---- 下跌风险：保留原「按个股波动」自适应阈值 ----
             key: Optional[tuple] = None
             reason = ""
-            th: Optional[float] = None
-            if price is not None and code in watch_set:
+            if (price is not None and chg is not None and chg < 0
+                    and code in watch_set):
+                th: Optional[float] = None
                 try:
                     th = _vol_threshold(code)
                 except Exception:  # noqa: BLE001
                     th = 3.0
-            _ig_recent = False
-            with state.lock:
-                _ig_recent = (
-                    time.time()
-                    - float(state.last_alert_at.get((code, "ignition"), 0.0))
-                ) < 1800
-            if (price is not None and chg is not None and th is not None
-                    and abs(chg) >= th and not _ig_recent):
-                direction = "涨" if chg > 0 else "跌"
                 vr = _safe_float(quote.get("量比"))
-                if (chg < 0 and config.get("drop_alert_only_volume")
-                        and vr is not None and vr < 1.5):
-                    continue
-                if (config.get("alert_require_volume") and vr is not None
-                        and vr < 1.5):
-                    continue
-                key = (code, "chg", direction)
-                reason = _chg_alert_reason(chg, vr, th)
+                if th is not None and abs(chg) >= th:
+                    if not (config.get("drop_alert_only_volume")
+                            and vr is not None and vr < 1.5):
+                        key = (code, "chg", "跌")
+                        reason = _chg_alert_reason(chg, vr, th)
             pa = price_alerts.get(code) or {}
             if price is not None:
                 if pa.get("upper") and price >= float(pa["upper"]):
@@ -5789,7 +5863,8 @@ def _monitor_loop(config: Dict[str, Any], state: _MonitorState) -> None:
                         state.last_error = "5日异动判断失败：" + _human_error(exc)
 
             if ((not digest_mode) and config.get("signal_enabled")
-                    and price is not None and code in watch_set):
+                    and price is not None and code in watch_set
+                    and not _entry_recent):
                 try:
                     snap = _get_signal_snapshot(code)
                     intra_snap = _intraday_signal_snapshot(code, quote)
@@ -5910,7 +5985,41 @@ def _monitor_loop(config: Dict[str, Any], state: _MonitorState) -> None:
                         key = (pick["code"], "pick", pick.get("date") or datetime.now().strftime("%Y-%m-%d"))
                         if not _alert_allowed(key, state, cooldown_seconds=6 * 3600):
                             continue
-                        message = mkt_scanner.message_for(pick)
+                        _pct = _safe_float(pick.get("pct")) or 0.0
+                        _retrace = _safe_float(pick.get("retrace"))
+                        _fund_net = _safe_float((pick.get("fund") or {}).get("main_net"))
+                        # 与起爆规则对齐：未到启动区不推 / 过热禁追 / 资金净流出拦截
+                        if _pct < rules.l1_min:
+                            _log_push(
+                                "选股拦截", pick["code"], True,
+                                f"涨幅 {_pct:.1f}% 未到启动区 {rules.l1_min:.1f}%",
+                            )
+                            continue
+                        if _pct >= rules.l2_chg or (
+                            _retrace is not None and _retrace >= rules.l2_retrace
+                        ):
+                            message = (
+                                f"【STS 过热禁追】{now}\n"
+                                f"{pick.get('name') or pick.get('code')}（{pick['code']}）"
+                                f"{(_safe_float(pick.get('price')) or 0):.2f}　{_pct:+.2f}%\n"
+                                "⚠️ 情绪过热，仅限持仓者观察止盈，严禁新开仓"
+                            )
+                        elif _fund_net is not None and _fund_net <= 0:
+                            _log_push("选股拦截", pick["code"], True, "主力净流出")
+                            continue
+                        else:
+                            message = mkt_scanner.message_for(pick)
+                            if bool(config.get("ignition_enabled", True)):
+                                message = message.replace(
+                                    "【STS 选股】", "【STS 选股观察】", 1
+                                )
+                            if _pct > rules.l1_max and rules.window_only:
+                                message += "\n⚠️ 已过一级启动区（>3.8%），不追高，等回踩"
+                            if regime and (
+                                regime.get("state") == "risk_off"
+                                or regime.get("long_trend") == "down"
+                            ) and "中长期下降趋势" not in message:
+                                message += "\n⚠️ 大盘 risk_off：仅观察，禁止开新仓"
                         _send_bot_message(
                             config.get("bot_kind", "自定义 Webhook"),
                             config.get("webhook", ""),
@@ -5977,11 +6086,10 @@ def _render_coil_pool_panel() -> None:
                 "代码": it.get("code"),
                 "名称": it.get("name") or "—",
                 "蓄势分": it.get("score"),
-                "振幅%": (it.get("metrics") or {}).get("amp20"),
-                "缩量": (it.get("metrics") or {}).get("shrink"),
-                "箱体%": (it.get("metrics") or {}).get("range5"),
-                "均线%": (it.get("metrics") or {}).get("spread"),
-                "区间位置%": (it.get("metrics") or {}).get("pos60"),
+                "MA5偏离%": (it.get("metrics") or {}).get("ma5_dev"),
+                "5日位置%": (it.get("metrics") or {}).get("pos5"),
+                "缩量天数": (it.get("metrics") or {}).get("pullback_count"),
+                "5日振幅%": (it.get("metrics") or {}).get("amp5"),
                 "5日高点": (it.get("levels") or {}).get("hi5"),
             }
             for it in items[:30]
@@ -5996,17 +6104,16 @@ def _render_coil_pool_panel() -> None:
                 "代码": st.column_config.TextColumn("代码", width="small"),
                 "名称": st.column_config.TextColumn("名称", width="medium"),
                 "蓄势分": st.column_config.NumberColumn("蓄势分", format="%.1f", width="small"),
-                "振幅%": st.column_config.NumberColumn("振幅%", format="%.1f", width="small"),
-                "缩量": st.column_config.NumberColumn("缩量", format="%.2f", width="small"),
-                "箱体%": st.column_config.NumberColumn("箱体%", format="%.1f", width="small"),
-                "均线%": st.column_config.NumberColumn("均线%", format="%.1f", width="small"),
-                "区间位置%": st.column_config.NumberColumn("区间位置%", format="%.0f", width="small"),
+                "MA5偏离%": st.column_config.NumberColumn("MA5偏离%", format="%.1f", width="small"),
+                "5日位置%": st.column_config.NumberColumn("5日位置%", format="%.0f", width="small"),
+                "缩量天数": st.column_config.NumberColumn("缩量天数", format="%d", width="small"),
+                "5日振幅%": st.column_config.NumberColumn("5日振幅%", format="%.1f", width="small"),
                 "5日高点": st.column_config.NumberColumn("5日高点", format="%.2f", width="small"),
             },
         )
         st.caption(
-            "盘中只对池内票做点火判定：涨幅 +0.4%～+3.0%、量比 ≥ 阈值、站上分时均价，"
-            "满足「高开站稳 / 回踩不破 / 放量破箱体」之一即推送。"
+            "盘中 09:30–10:30：量比 ≥ 阈值、现价/均价 +0.5%~+1.5%、"
+            "涨幅过 1.2×5日振幅 → 启动观察；主力净流出或大盘 risk_off 直接拦截。"
         )
     else:
         st.caption("当前没有入池标的。盘前会自动构建，也可以手动重建。")
@@ -6075,11 +6182,29 @@ def _render_monitor_settings() -> None:
         st.session_state["monitor_ignition_enabled"] = bool(
             saved_bot.get("ignition_enabled", True)
         )
-        st.session_state["monitor_ignition_vr"] = float(
-            saved_bot.get("ignition_vr", 1.8) or 1.8
+        st.session_state["monitor_entry_vr"] = float(
+            saved_bot.get("entry_vr", 1.5) or 1.5
         )
-        st.session_state["monitor_coil_min_score"] = int(
-            saved_bot.get("coil_min_score", 55) or 55
+        st.session_state["monitor_entry_atr_mult"] = float(
+            saved_bot.get("entry_atr_mult", 1.2) or 1.2
+        )
+        st.session_state["monitor_entry_l1_max"] = float(
+            saved_bot.get("entry_l1_max", 3.8) or 3.8
+        )
+        st.session_state["monitor_entry_l2_chg"] = float(
+            saved_bot.get("entry_l2_chg", 6.0) or 6.0
+        )
+        st.session_state["monitor_entry_ma5_min"] = float(
+            saved_bot.get("entry_ma5_dev_min", -1.0)
+        )
+        st.session_state["monitor_entry_ma5_max"] = float(
+            saved_bot.get("entry_ma5_dev_max", 2.0)
+        )
+        st.session_state["monitor_entry_pos5_min"] = float(
+            saved_bot.get("entry_pos5_min", 20.0)
+        )
+        st.session_state["monitor_entry_pos5_max"] = float(
+            saved_bot.get("entry_pos5_max", 45.0)
         )
         st.session_state["_monitor_settings_bot"] = bot
 
@@ -6119,7 +6244,7 @@ def _render_monitor_settings() -> None:
             for c in holdings["代码"].tolist()
             if _clean_stock_code(c)
         ]
-        st.caption(f"持仓 {len(codes)} 只继续做涨跌/买卖点提醒；盘前建五日蓄势池做点火早报；另每 15 分钟扫描全市场推送精选")
+        st.caption(f"持仓 {len(codes)} 只继续做涨跌/买卖点提醒；盘前建五日蓄势池做起爆早报；另每 15 分钟扫描全市场推送精选")
     elif watch_mode == "我的持仓":
         holdings, _ = load_portfolio()
         codes = [
@@ -6137,8 +6262,8 @@ def _render_monitor_settings() -> None:
         codes = [c for c in (_clean_stock_code(x) for x in re.split(r"[,，\s]+", custom)) if c]
 
     st.caption(
-        "提醒阈值：按每只票自身波动自动设定（近 120 日的 95 分位，夹在 2%–12%），"
-        "另叠加「盘前蓄势池 → 盘中点火」早报"
+        "预警分两级：一级 +2.5%~+3.8% 启动观察（涨幅还要过 1.2×5日振幅），"
+        "二级 ≥+6% 或上影回吐过大 → 过热禁追；上涨提醒不再用旧的单一日阈值"
     )
     price_text = st.text_area(
         "价格提醒（可选，每行：代码,上限,下限）",
@@ -6157,25 +6282,52 @@ def _render_monitor_settings() -> None:
         help="日线 MA/MACD/RSI/量能 + 分时 MACDFS/量比/大单资金/成交对比综合评分，出现强买点/卖点时推送。",
     )
     ignition_enabled = st.checkbox(
-        "盘前蓄势池 + 盘中点火（推荐）",
+        "盘前蓄势池 + 盘中起爆（推荐）",
         key="monitor_ignition_enabled",
-        help="盘前先用五日数据筛「缩量、窄幅、均线粘合」的蓄势票；盘中涨幅只有 +0.4%～+3.0%、"
-             "量比放大且站上分时均价时就推送，不再等 2%–3% 的日阈值。定时汇总模式下不触发。",
+        help="盘前用五日位置（MA5 附近、5 日中低位、缩量回调、非空头排列）建观察池；"
+             "盘中 09:30–10:30 量比≥1.5、现价/均价 +0.5%~+1.5%、涨幅过 1.2×5日振幅时触发启动观察，"
+             "主力净流出或大盘 risk_off 直接拦截。定时汇总模式下不触发。",
     )
-    ignition_vr = st.number_input(
-        "点火量比阈值",
-        min_value=1.2, max_value=3.0, step=0.1,
-        key="monitor_ignition_vr",
-        disabled=not ignition_enabled,
-        help="量比突然放大到该值以上才视为点火。低波动票常用 1.8；想更灵敏可降到 1.6。",
-    )
-    coil_min_score = st.slider(
-        "蓄势评分门槛",
-        min_value=40, max_value=75, step=1,
-        key="monitor_coil_min_score",
-        disabled=not ignition_enabled,
-        help="越高池子越小、信号越干净；默认 55。",
-    )
+    with st.expander("起爆参数（高级，默认即可）", expanded=False):
+        entry_vr = st.number_input(
+            "量比门槛",
+            min_value=1.0, max_value=3.0, step=0.1,
+            key="monitor_entry_vr",
+            help="09:30–10:30 实时量比达到该值才视为启动。默认 1.5。",
+        )
+        entry_atr_mult = st.number_input(
+            "动态阈值倍数（×近5日振幅）",
+            min_value=0.8, max_value=3.0, step=0.1,
+            key="monitor_entry_atr_mult",
+            help="当日涨幅 > 该倍数 × 近5日平均振幅 才触发。低波动票会自动提前。",
+        )
+        c1, c2 = st.columns(2)
+        entry_l1_max = c1.number_input(
+            "一级预警上限 %", min_value=2.0, max_value=6.0, step=0.1,
+            key="monitor_entry_l1_max",
+        )
+        entry_l2_chg = c2.number_input(
+            "二级过热阈值 %", min_value=4.0, max_value=10.0, step=0.1,
+            key="monitor_entry_l2_chg",
+        )
+        c3, c4 = st.columns(2)
+        entry_ma5_min = c3.number_input(
+            "MA5偏离下限 %", min_value=-5.0, max_value=0.0, step=0.1,
+            key="monitor_entry_ma5_min",
+        )
+        entry_ma5_max = c4.number_input(
+            "MA5偏离上限 %", min_value=0.0, max_value=5.0, step=0.1,
+            key="monitor_entry_ma5_max",
+        )
+        c5, c6 = st.columns(2)
+        entry_pos5_min = c5.number_input(
+            "5日位置下限 %", min_value=0.0, max_value=50.0, step=1.0,
+            key="monitor_entry_pos5_min",
+        )
+        entry_pos5_max = c6.number_input(
+            "5日位置上限 %", min_value=30.0, max_value=90.0, step=1.0,
+            key="monitor_entry_pos5_max",
+        )
 
     def _build_config(tested: bool) -> Dict[str, Any]:
         return {
@@ -6192,8 +6344,14 @@ def _render_monitor_settings() -> None:
             "signal_enabled": bool(signal_enabled),
             "exclude_gem": bool(exclude_gem),
             "ignition_enabled": bool(ignition_enabled),
-            "ignition_vr": float(ignition_vr),
-            "coil_min_score": int(coil_min_score),
+            "entry_vr": float(entry_vr),
+            "entry_atr_mult": float(entry_atr_mult),
+            "entry_l1_max": float(entry_l1_max),
+            "entry_l2_chg": float(entry_l2_chg),
+            "entry_ma5_dev_min": float(entry_ma5_min),
+            "entry_ma5_dev_max": float(entry_ma5_max),
+            "entry_pos5_min": float(entry_pos5_min),
+            "entry_pos5_max": float(entry_pos5_max),
             "tested": tested,
         }
 
@@ -6275,7 +6433,7 @@ def _render_monitor_start() -> None:
         st.markdown(f"**{bot}**")
         st.caption(
             f"每 {bot_cfg.get('interval', 1)} 分钟 · "
-            "阈值 按个股波动 · "
+            "两级预警 + 起爆拦截 · "
             f"{bot_cfg.get('watch_mode') or '我的持仓'}"
         )
         is_active = running and active_bot == bot
