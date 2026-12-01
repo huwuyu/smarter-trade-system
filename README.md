@@ -51,22 +51,84 @@ streamlit run app.py
 | 看盘面板 | 最新价、涨跌幅、成交量、成交额、换手率、量比、20 日区间位置 |
 | 技术指标 | MA5 / MA20、MACD(12,26,9)、RSI14、ATR14、量能均线 |
 | 交互图表 | Plotly 三栏联动：K 线 + 均线 / 成交量 / MACD，红涨绿跌 |
-| AI 诊断 | 汇总快照 + 指标 + 近 20 个交易日走势，生成 7 段式技术面报告 |
-| 持仓组合 | 本地导入持仓，展示总资产、浮盈、仓位、集中度、板块分布、逐股技术扫描与 AI 组合诊断 |
-| 持仓更新 | 支持上传持仓截图 OCR 识别、直接表格编辑、CSV / Excel 导入 |
+| AI 诊断 | 汇总快照 + 指标 + 近 20 个交易日走势，生成 7 段式技术面报告；可选 PA 结构化两阶段诊断 |
+| 持仓组合 | 展示总资产、浮盈、仓位、集中度、板块分布、逐股技术扫描与 AI 组合诊断（可用 PA 组合级两阶段诊断） |
+| 交易总览 | 首页交易分析报告：10 个 KPI、权益曲线、月度收益、盈亏日历、胜率/个股贡献/盈亏分布、最近交易 |
+| 交易记账 | 买入/卖出流水自动更新持仓、成本、可用数量、现金和已实现盈亏；支持筛选、按股票/按月汇总和 CSV 导出 |
+| 红黑榜 | 红榜列全市场买入候选，黑榜按卖点/个股否决/防守位列出需要处理或观察的持仓 |
+| 持仓校正 | 保留 OCR、CSV / Excel 导入和手工校正，仅用于首次建账与券商对账 |
 | 本地降级 | 未配置 API Key 或调用失败时，自动切换本地规则引擎 |
 | 异常处理 | 接口超时 / 重试 / 限流提示 / 日线收盘降级，不会直接崩溃 |
 
-### 持仓组合
+### 导航与路由（Streamlit 原生多页）
 
-侧边栏切换到「我的持仓」：
+侧边栏由 `st.navigation` 生成，四个分组共 9 个页面；**每个页面都有自己的 URL**，
+刷新、前进后退、分享链接都保持原位：
 
-- 数据保存在 `data/portfolio.csv` 与 `data/portfolio_meta.json`，已加入 `.gitignore`
-- 支持通过 **图片 OCR**（本地识别，需 `rapidocr-onnxruntime`）、**直接表格编辑** 或 **CSV / Excel** 导入/更新持仓
-- 展示：总资产、浮动盈亏、当日盈亏、仓位、前三大集中度、HHI、板块分布
-- 对已填写代码的持仓做 MA5/MA20、MACD、RSI 技术扫描
-- AI 组合诊断只发送权重、盈亏比例、板块和技术指标，不发送账号、姓名、持仓数量、绝对金额
-- **不支持也不建议填写券商账号、密码、验证码**；持仓数据请从券商 App 导出或截图后导入
+| 分组 | 页面 | 路径 | 说明 |
+|---|---|---|---|
+| 看盘 | 总览 | `/overview` | 默认首页：KPI、权益曲线、月度收益、盈亏日历、个股贡献、盈亏分布、最近交易 |
+| 看盘 | 市场全景 | `/market` | 全球指数（A股/港股/美股/欧洲/日本）+ 大宗商品 + A股行业板块，一页看全涨跌 |
+| 看盘 | 行情 | `/chart?symbol=600519` | 今日盘面 + 标的切换（持仓/自选/最近）+ 单股 K 线 / 分时 / 指标 / AI 技术面诊断；无标的时给出行情空态 |
+| 看盘 | 自选与批量 | `/watchlist?scope=watchlist\|holdings` | 自选（已清仓/关注）与全部持仓的批量看盘，同一页两种范围 |
+| 组合 | 持仓 | `/holdings` | 组合概览 + 持仓表 + 技术扫描 + AI 组合诊断；批量看盘/记账可一键跳转 |
+| 组合 | 交易 | `/trades` | 记一笔 + 流水筛选/统计/汇总/导出 |
+| 机会 | 扫描 | `/screener?tab=buy\|sell\|coil` | 红榜（买入候选）/ 黑榜（卖出风控）/ 蓄势池；列表点行直达行情 |
+| 系统 | 监控 | `/monitor` | 机器人启动/暂停、推送配置、蓄势池重建 |
+| 系统 | 设置 | `/settings?tab=data\|ai\|display` | 数据导入/备份、AI 模型、显示与刷新 |
+
+旧链接仍然可用（内部做一次重定向）：`?page=overview|portfolio|board|watchlist|settings|chart`、
+`?view=600519`（持仓表里的「名称/代码」链接）。收藏的旧地址不会失效。
+
+页面注册表只有一处（`sts/ui/shell.py` 的 `PAGE_SPECS`），新增页面只需要加一行；
+跳转统一走 `sts/ui/router.py` 的 `router.go(...)`，不再有 `page_mode` / `bulk_view`
+这类手写导航状态。
+
+数据仍保存在 `data/portfolio.csv`、`data/portfolio_meta.json` 和 `data/trade_log.csv`，已加入
+`.gitignore`。展示总资产、浮动盈亏、当日盈亏、仓位、前三大集中度、HHI、板块分布，
+并对持仓做 MA5/MA20、MACD、RSI 技术扫描。AI 组合诊断只发送权重、盈亏比例、板块和
+技术指标，不发送账号、姓名、持仓数量和绝对金额。
+
+**不支持也不建议填写券商账号、密码、验证码**；持仓数据请从券商 App 导出或截图后导入。
+
+### 交易总览（首页）
+
+- KPI：总收益、累计已实现、当前浮盈、胜率、盈利因子、平均盈亏比、最大回撤、交易次数、最大连续亏损、距上次交易；
+- 权益曲线：按「当前总资产 - 累计已实现」反推期初权益，曲线会标注口径而非假装真实净值；
+- 月度收益、盈亏日历（红盈绿亏，遵循 A 股习惯）、盈亏笔数环图、个股已实现盈亏、单笔盈亏分布；
+- 最近交易明细，可跳到持仓页查看完整流水；
+- 统计区间可选「全部 / 近30天 / 近90天 / 今年」；
+- 没有完整买入记录时，持仓天数、多空方向不强行计算，页面明确提示数据缺口。
+
+### 交易记账（推荐方式）
+
+持仓页顶部「📝 记一笔交易」：
+
+- 填代码、方向（买入/卖出）、成交价、数量、日期、手续费和备注；
+- 买入自动重算加权成本、减少可用现金；卖出计算已实现盈亏、增加现金；
+- 当日买入按 **T+1** 不计入可用数量，历史补记的买入直接计入可用；
+- 卖出超过持仓/可用数量会被拒绝，不会把数量记成负数；
+- 清仓后标的自动转入「自选」，持仓数量和成本归零；
+- 「📜 交易记录」支持日期/方向/代码筛选，展示买入金额、卖出金额、已实现盈亏、
+  手续费和胜率，并提供按股票、按月汇总与 CSV 下载。
+
+日常请用交易记账，不要直接改持仓表；`data/trade_log.csv` 是完整审计流水。
+
+**数据管理**在「设置 → 数据管理」：
+
+- 导入持仓 CSV/Excel：自动列名映射、预览、逐行校验、合并/覆盖两种模式；
+- 导入交易流水 CSV/Excel：按「日期+代码+方向+价格+数量」去重，只追加流水、不改持仓；
+- 每次导入前自动备份到 `data/backups/<时间戳>/`，支持恢复与分文件下载；
+- 手工校正（表格/新增/图片识别）仍保留，但明确标注为首次建账/对账用途。
+
+### 红黑榜
+
+- **红榜**：读取 `data/cache/latest_picks.json`（监控进程每轮扫描自动更新），
+  也可在页面点「扫描全市场」立即生成；展示评分、信号、建议仓位、止损和理由；
+- **黑榜**：对当前持仓逐只跑 v2 风控，按「卖点信号 / 个股否决 / 跌破防守位」→
+  「偏空 / 接近防守位」→「继续持有」排序；
+- 大盘层面的 risk_off / 中长期下降会单独提示，不会误判成每只持仓都要卖；
+- 默认只显示需要处理的持仓，可取消勾选查看全部；结果缓存 60 秒，支持手动刷新。
 
 ### AI 报告结构
 
@@ -83,7 +145,7 @@ streamlit run app.py
 ## 信号引擎 v2（市场状态 / 熔断 / 事件）
 
 原来的买卖点只看 MA / MACD / RSI / 量能，单边下跌时会连续给出「超卖买点」。
-v2 在 `signal_engine.py` 里加了一层门控，页面与回测共用同一套判定：
+v2 在 `sts/strategy/signal_engine.py` 里加了一层门控，页面与回测共用同一套判定：
 
 | 门控 | 数据来源 | 作用 |
 |------|----------|------|
@@ -98,8 +160,9 @@ v2 在 `signal_engine.py` 里加了一层门控，页面与回测共用同一套
 - **建议仓位**（占总资金）：`单笔风险预算 1% ÷ 止损距离`，再乘单票上限（risk_on 20% /
   neutral 12% / risk_off 5%）与评分置信系数。止损越远仓位越小
 - **止损价**（5 日低点与 2.5 倍 ATR 取低者，最多 12%）+ **止损幅度**
-- **信号分**（0–100 的强度刻度，**不是概率**）+ **同类分数历史**：由 `build_calibration.py`
-  生成 `data/calibration.json`，展示该分数档在样本外历史上的次日胜率与平均收益
+- **信号分**（0–100 的强度刻度，**不是概率**）+ **同类分数历史**：由 `python -m sts.backtest.calibration`
+  生成 `data/calibration.json`，优先展示「当前市场状态 × 该分数档」的历史次日胜率与平均收益，
+  该状态样本不足时退回全样本并标明口径
 - **失效条件**（跌破 MA5 / 重新站上 MA20）
 
 所有外部数据都有缓存与失败熔断（指数 30 分钟、公告 6 小时），接口不可用时降级为
@@ -109,7 +172,7 @@ v2 在 `signal_engine.py` 里加了一层门控，页面与回测共用同一套
 
 ```bash
 cd sts
-.venv/bin/python backtest_portfolio.py 250
+.venv/bin/python -m sts.backtest.portfolio 250
 ```
 
 规则：信号 T 日收盘产生、T+1 开盘成交；开盘接近涨停或一字板买不进，接近跌停或一字板
@@ -133,7 +196,7 @@ cd sts
 
 ```bash
 cd sts
-.venv/bin/python backtest_exits.py 250
+.venv/bin/python -m sts.backtest.exits 250
 ```
 
 规则：卖出后记录 `gate = 卖出价 × (1 - 3%)`，之后必须等收盘价 ≤ gate 才允许再次买入。
@@ -154,8 +217,8 @@ cd sts
 
 ```bash
 cd sts
-.venv/bin/python walkforward.py 12     # 12 只标的
-.venv/bin/python walkforward.py 50     # 50 只大盘股
+.venv/bin/python -m sts.backtest.walkforward 12     # 12 只标的
+.venv/bin/python -m sts.backtest.walkforward 50     # 50 只大盘股
 ```
 
 训练 240 个交易日 → 测试 60 个 → 步进 60，共 7 折；每折用训练段 Calmar 选配置，
@@ -173,7 +236,7 @@ cd sts
 
 ```bash
 cd sts
-.venv/bin/python sector_screener.py
+.venv/bin/python -m sts.data.sector_screener
 ```
 
 10 个板块（ETF 代理）× 4 只代表股，每 20 个交易日调仓、持有 20 天，19 期，含 0.15% 调仓成本。
@@ -193,7 +256,7 @@ A1 跑赢 96% 的随机抽样。**但分半检验暴露问题**：前半段 A1 +
 
 ```bash
 cd sts
-.venv/bin/python sector_heat.py
+.venv/bin/python -m sts.data.sector_heat
 ```
 
 热度 = 趋势（MA5/MA20/斜率）+ 20 日动量 + 成分股站上 MA20 比例 + 量能 + RSI 区间，
@@ -210,7 +273,7 @@ cd sts
 
 ```bash
 cd sts
-.venv/bin/python regime_switch.py 12
+.venv/bin/python -m sts.backtest.regime 12
 ```
 
 12 只标的、2024-01 ~ 2026-11（约 700 个交易日）：
@@ -231,7 +294,7 @@ cd sts
 
 ```bash
 cd sts
-.venv/bin/python backtest_filters.py 12
+.venv/bin/python -m sts.backtest.filters 12
 ```
 
 - **趋势过滤**：上证收盘 < MA60 且 MA60 下行 → 禁止开新仓（`signal_engine.TREND_FILTER_ENABLED`）
@@ -265,7 +328,7 @@ cd sts
 | 1 | 趋势过滤（MA60） | `signal_engine.TREND_FILTER_ENABLED` | ✅ MA60 下行禁止开仓 |
 | 2 | 波动率目标 | `signal_engine.VOL_TARGET_ENABLED` | ✅ 仓位 × clamp(25%/波动率, 0.3, 1.25) |
 | 3 | 固定分数风险 | `signal_engine.RISK_PER_TRADE` | ✅ 单笔风险 1%，仓位 = 风险 ÷ 止损距离 |
-| 4 | 多策略组合（趋势 + 均值回归） | `strategies.py` + `backtest_ensemble.py` | ✅ 50/50 等权，相关性 0.06~0.28 |
+| 4 | 多策略组合（趋势 + 均值回归） | `sts/strategy/strategies.py` + `sts/backtest/ensemble.py` | ✅ 50/50 等权，相关性 0.06~0.28 |
 | 5 | 回撤触发降杠杆 | `backtest_exits.dd_governor` | ✅ 回撤 10% 减半、20% 降到 1/4 |
 
 结果（2024-01 ~ 2026-11）：
@@ -293,7 +356,7 @@ cd sts
    建议仓位、止损、风险提示；市场弱势时标注「观察，暂不开仓」
 
 ```bash
-cd sts && .venv/bin/python scanner.py     # 命令行预览扫描结果
+cd sts && .venv/bin/python -m sts.strategy.scanner     # 命令行预览扫描结果
 ```
 
 去重：同一只票 30 分钟内不重复推送；扫描每 15 分钟一次。
@@ -334,7 +397,7 @@ cd sts && .venv/bin/python scanner.py     # 命令行预览扫描结果
 - 拿不到十大股东（ETF、次新股）时自动退回流通市值口径，并在文案里标注「占流通市值」
 - 仓位联动不变：偏重 ×0.6、中等 ×0.8、近 5 日余额 +20% 再 ×0.8
 
-**验证（46 只样本，`validate_free_float.py`）**：
+**验证（46 只样本，`scripts/validate_free_float.py`）**：
 
 | 口径 | 与 20 日波动相关 | 与 120 日波动相关 |
 |---|---|---|
@@ -350,7 +413,7 @@ cd sts && .venv/bin/python scanner.py     # 命令行预览扫描结果
 ### 选股器历史回测（120 只随机沪深股，250 个交易日）
 
 ```bash
-cd sts && .venv/bin/python backtest_scanner.py 120 250
+cd sts && .venv/bin/python -m sts.backtest.scanner 120 250
 ```
 
 复现选股逻辑（涨幅/量比/成交额 + 买点信号），T 日收盘出信号 → T+1 开盘买入 → 持有 1/3/5 日，
@@ -457,8 +520,8 @@ cd sts && .venv/bin/python backtest_scanner.py 120 250
 > 旧逻辑：当日涨幅先到 2%–3%（或 6%）→ 再回头核对五日形态。
 > 新逻辑：盘前用五日位置建池 → 盘中 09:30–10:30 只等拐点 → 资金 / 大盘一票否决。
 
-规则集中在 [`entry_rules.py`](entry_rules.py)（纯函数，可回测），建池与池文件在
-[`ignition.py`](ignition.py)，推送接线在 [`app.py`](app.py)。
+规则集中在 [`entry_rules.py`](sts/strategy/entry_rules.py)（纯函数，可回测），建池与池文件在
+[`ignition.py`](sts/strategy/ignition.py)，推送接线在 [`sts/monitor/`](sts/monitor/)。
 
 **① 五日定位置（盘前过滤）**
 
@@ -469,7 +532,7 @@ cd sts && .venv/bin/python backtest_scanner.py 120 250
 | 前 2–3 日缩量回调 | 至少 2 天（量 < 5 日均量） | `EntryRules.pullback_*` |
 | 均线排列 | 剔除 `MA5 < MA10 < MA20` | 固定规则 |
 
-满足的票入 `data/cache/coil_pool.json`，页面「⚡ 蓄势观察池」可看明细 / 手动重建。
+满足的票入 `data/cache/coil_pool.json`，页面「扫描 → ⚡ 蓄势池」可看明细 / 手动重建。
 
 **② 当日抓拐点（盘中触发）**
 
@@ -536,15 +599,138 @@ cd sts && .venv/bin/python -m unittest tests.test_entry_rules tests.test_ignitio
 
 ```bash
 cd sts
-.venv/bin/python backtest_v2.py 60     # v1 vs v2，最近 60 个交易日
-.venv/bin/python build_calibration.py 50 250   # 重建信号分校准表（大盘股池）
-.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python -m sts.backtest.v2 60     # v1 vs v2，最近 60 个交易日
+.venv/bin/python -m sts.backtest.calibration 50 250   # 重建信号分校准表（大盘股池）
+.venv/bin/python -m unittest discover -s tests -t . -v
 ```
 
 校准表样本：50 只大盘股、约 1.25 万条日频信号。实测各分数档次日胜率都在 43%–47% 之间，
 说明「分数」本身几乎不含方向信息 —— 页面显示历史频率，就是为了不让人把它误读成概率。
 
 回测**不传**市场广度（实时快照会造成未来函数），指数与公告都按 K 线日期取。
+
+## PA 结构层与两阶段诊断（可选）
+
+参考 [PA_Agent](https://github.com/rosemarycox5334-debug/PA_Agent) 的工程思路，
+把「大模型写一篇分析」改成「特征先算 → 模型只做诊断 → 确定性闸门做决策」。
+详细解剖见 [docs/PA_Agent_研究笔记.md](docs/PA_Agent_研究笔记.md)。
+
+| 模块 | 作用 |
+|------|------|
+| `sts/strategy/pa_structure.py` | 纯函数算周期频谱、Always-In、H1/H2 计数、突破跟进、测量移动、交易者方程 |
+| `sts/services/ai_diagnosis.py` | 两阶段诊断：JSON 修复/归一化/校验/重试 → 闸门链 → Markdown |
+| `sts/experience/store.py` | 经验库（JSONL），按周期位置检索历史成败案例，带成功/失败标签 |
+| `sts/backtest/prereg.py` | 预注册卡片 + 代码哈希 + 分半检验 + 安慰剂 p 值 + 三分判定 |
+
+评估 PA_Agent 自身的决策记录（不是本项目的信号）：见
+[docs/PA_Agent_回放评估.md](docs/PA_Agent_回放评估.md)，工具为 `tools/pa_agent_eval.py`。
+
+页面用法：单股页「AI 技术面诊断」勾选 **结构化两阶段诊断（PA）**。配置 Key 时走
+「模型诊断 + 规则决策」，未配置时走「本地诊断 + 规则决策」，两条路共用同一套闸门：
+
+| 节点 | 检查 |
+|------|------|
+| N0 | 数据与结构可用（≥40 根日线） |
+| N1 | 周期可识别，且不是极端区间 |
+| N1b | 诊断通过校验（无 `safety:` 错误） |
+| N1c | 阶段一放行（`gate_result=proceed`），否则直接等待 |
+| N2 / N2b | 方向与 Always-In 一致；A 股只做多，空头只观察 |
+| N3 | 无高潮追单风险 |
+| N3b | 末端形态（最终旗形 / MTR / 三推楔形）**仅提示**，默认不拦截 |
+| N4 | 诊断置信度达标 |
+| N5 | 有顺势回撤计数、突破跟进或 5 根突破 |
+| N6 / N7 / N8 | 结构止损 ≤7%；目标至少 1.2R；交易者方程为正 |
+
+报告末尾会多出一张**决策闸门链**（Plotly Sankey）：绿色是通过的节点，红色是被拦下的节点，
+悬浮可看每个节点的具体依据。
+
+### 交易页：组合级两阶段诊断
+
+「交易 · 持仓与组合分析」页的 **AI 组合诊断** 也支持 PA（默认勾选「结构化两阶段诊断（PA）」）。
+单股页回答「这一只能不能做」，组合页回答「这些持仓加起来该防守还是维持」，两者共用
+`pa_structure` 这一套事实源，避免出现两个互相矛盾的结论：
+
+1. 逐只用 `pa_structure.snapshot()` 算周期 / Always-In / 回撤计数 / 突破 / 2×ATR，并压成
+   一个结构动作：持有、减仓观察、暂不动作、结构转弱考虑离场；
+2. 组合层跑确定性闸门（**不调用模型**）：
+
+   | 节点 | 检查 | 阈值 |
+   |------|------|------|
+   | P0 | 结构数据可用 | 至少 1 只持仓有 ≥40 根日线 |
+   | P1 | 仓位缓冲 | 总仓位 ≥95% 判高风险 |
+   | P2 | 集中度 | 第一大 ≥40% 或前三大 ≥70% 高；前三大 ≥45% 中 |
+   | P3 | 行业集中 | 单一行业 ≥50% 高；≥35% 中 |
+   | P4 | 结构转弱 | 减仓 + 离场权重 ≥30% 高；≥15% 中 |
+   | P5 | 数据与波动缺口 | 无结构数据 + 2×ATR 止损 >7% 的权重 ≥30% 高 |
+
+   行业字段缺失（宽基 ETF 没有单一行业归属）统一记为「未分类」；P3 只在行业识别覆盖
+   ≥60% 股票市值时判断，覆盖不足就跳过，不会把「—」当成一个行业去算集中度。
+
+3. 有 Key 时模型只调用 **1 次**，输出受约束的 JSON（组合定调、结构解读、集中度、逐只
+   view、观察点），**不允许输出仓位、权重、价格、止损或目标**——出现即判 `safety:` 错误；
+4. 校验失败先重试（重试时篡改组合结论会被拒绝），仍失败则降级为本地规则诊断；模型的逐只
+   view 与规则动作不一致时**并列展示**，不覆盖规则结论；
+5. 报告末尾同样是**决策闸门链**（Plotly Sankey），并落盘到 `data/ai_runs/`（文件名带
+   `portfolio`），记录 prompt、原始响应、校验、闸门链与耗时。
+
+成本与降级：结构化模式只多取一次日线（按代码缓存 10 分钟），模型最多 1 次；单只票取数或
+结构计算失败只影响该只（记为「暂不动作」），不会让整页白屏；未配置 Key 时全本地运行。
+
+形态标签（最终旗形 / MTR / 三推楔形）默认只做**提示**，不参与拦截。原因不是保守，而是
+检验没过：2026-11-29 的预注册研究（60 只股票、12,971 个样本、1,464 个被拦样本）显示，
+被拦样本未来 5 日收益与对照没有差别（+0.045%，分半反号，安慰剂 p=0.86），判定 `not_found`。
+详见 [reports/pa_n3b_study.md](reports/pa_n3b_study.md) 与 [reports/prereg/](reports/prereg/)。
+
+随后把样本扩到 300 只（62,943 个切片）又做了一次预注册：尖峰/极端区间子集仍未通过
+（差值 −0.49%，p=0.43，分半反号）；全样本的**事后**分析显示被拦样本低 0.33pp（p=0.01），
+方向与第一次相反、且未预注册。结论不变：**保持提示，不启用硬拦截**。
+详见 [reports/pa_n3b_regime_study.md](reports/pa_n3b_regime_study.md)。
+
+### PA 结构否决（选股用，默认关闭）
+
+监控设置里勾选「PA 结构否决（可选）」后，选股器会在买点之上再剔两类：
+
+- 周期为 `extreme_tr` / `unknown`（结构不明，不适合按趋势做）；
+- 2×ATR 结构止损 > 7%（日线止损装不下的高波动票）。
+
+只做减法，不改买点；被否的票写入 `data/cache/pa_veto_log.jsonl`。回测
+（198 只、2025–2026、1,770 条买点，T+1 开盘、扣 0.15%）：
+
+| 组 | 样本 | 未来 5 日 |
+|---|---|---|
+| 被否决 | 1,088 | **−0.88%** |
+| 保留 | 682 | **+0.72%** |
+| 差值 | — | **−1.60pp**（IS −2.05 / OOS −0.47，p=0.0025） |
+
+预注册判定 **confirmed**，但拆开看主要是**波动率上限**在起作用（ATR 子集 −0.93%，
+分半稳定；周期标签只占 40 条、不稳定）。保留组在样本外均值仍是 −0.48%，所以它定位为
+**风险过滤器**，不是 alpha 来源。详见 [reports/pa_veto_backtest.md](reports/pa_veto_backtest.md)。
+
+每次分析都落盘到 `data/ai_runs/YYYY-MM-DD/*.json`（prompt 快照、原始响应、校验结果、
+闸门链、耗时），不存 API Key。经验库只收录真正给出计划（`buy_limit`）的案例，
+事后用 `store.mark_outcome()` 回填结果。
+
+> ⚠️ 结构特征只作**描述与过滤**，不是概率。PA_Agent 的预注册研究显示，多数形态在
+> 对照随机基线后没有统计优势；本项目的「先验胜率」只是保守假设，用于拒绝负期望，
+> 不用于宣称准确率。
+
+```bash
+cd sts
+
+# 只看结构特征（命令行会拉一次日线；纯函数本身不联网）
+.venv/bin/python -m sts.strategy.pa_structure 600406
+.venv/bin/python -m sts.experience.store stats     # 经验库按周期统计
+.venv/bin/python -c "
+from sts.strategy import pa_structure as pa
+from sts.services.market import load_market_data
+metrics, df, _notes = load_market_data("600406", 120, "qfq")
+print(pa.to_text(pa.snapshot(df, symbol="600406")))
+"
+
+# 跑新增测试
+.venv/bin/python -m unittest tests.test_pa_structure tests.test_ai_diagnosis \
+  tests.test_portfolio_diagnosis tests.test_experience_store tests.test_prereg -v
+```
 
 ## 配置大模型（可选）
 
@@ -556,9 +742,90 @@ export AI_BASE_URL="https://api.deepseek.com/v1"
 export AI_MODEL="deepseek-chat"
 ```
 
-也可以启动后在侧边栏「AI 设置」里临时填写（仅保存在当前会话）。
+也可以在「设置 → 🤖 AI 模型」里填写并保存（写入 `.streamlit/secrets.toml`）。
 
 未配置 Key 时使用本地规则引擎；配置了但调用失败时自动降级并提示原因。
+
+---
+
+## 架构补齐（数据 / AI / 风控 / 监控）
+
+本轮按 `docs/研究.md` 的 P0–P2 清单补齐了工程能力，仍然坚持"纯本地、零中间件"：
+没有 Redis / Celery / Docker，所有缓存和状态都是 JSON / CSV / SQLite 级别的本地文件。
+
+| 能力 | 代码入口 | 行为 |
+|---|---|---|
+| 统一数据接入 | `sts/data/feed.py` | `BaseDataFeed` 抽象；腾讯 → 东财 → 新浪 → 本地 CSV 自动切源；指数退避重试；单源连续失败 3 次冷却 10 分钟 |
+| 多 LLM 路由 | `sts/services/llm_router.py` | 主模型 → 备用 → 本地 Ollama；单供应商熔断，全部失败自动降级本地规则 |
+| 数值真实性反查 | `sts/services/evidence.py` | 把 AI `evidence` 里的价格/均线/高低点与真实 K 线比对，偏差 >2% 扣置信度；严重造假强制 `wait` |
+| 组合级风控 | `sts/strategy/risk_guard.py` | 行业集中度 ≤30%、按市场状态限制总敞口（risk_off 30%）、回撤 15% 熔断；持仓缺失按 5% 保守上限 |
+| 选股规则链 | `sts/strategy/filter_chain.py` | 基本面（ST/微盘/财务）→ 技术面 → PA 结构；可在 `data/filter_chain.json` 开关与调参，扫描输出各关拦截统计 |
+| 择时解耦 | `sts/strategy/conditions.py` / `signals.py` / `exits.py` | 环境、评分、止损各自可单测，`signal_engine` 只做编排，旧 API 完全兼容 |
+| 事件队列 + 多通道通知 | `sts/monitor/events.py` / `notifier.py` | `queue.Queue` 解耦监控与推送；Webhook 失败重试 2 次；可选桌面原生弹窗 |
+| 盘后归档 | `sts/monitor/archive.py` | 汇总当日推送/扫描/AI 诊断到 `data/history_signals/YYYY-MM-DD.json` |
+
+### 常用配置
+
+**选股规则链**（`data/filter_chain.json`，不存在时使用代码内默认值）:
+
+```json
+{
+  "enabled": true,
+  "filters": {
+    "fundamental": {"enabled": true, "min_float_cap_yi": 15, "exclude_st": true},
+    "technical": {"enabled": true, "max_bias20": 0.10, "min_ret20": -15},
+    "pa": {"enabled": false}
+  }
+}
+```
+
+**多 LLM 供应商**（`.streamlit/secrets.toml`，任选一种写法）:
+
+```toml
+AI_PROVIDERS = '''[
+  {"name": "DeepSeek", "base_url": "https://api.deepseek.com/v1",
+   "api_key": "sk-...", "model": "deepseek-chat"},
+  {"name": "Ollama", "kind": "ollama", "base_url": "http://127.0.0.1:11434",
+   "model": "qwen2.5:7b"}
+]'''
+```
+
+也支持 `AI_FALLBACK_API_KEY` / `AI_FALLBACK_BASE_URL` / `AI_FALLBACK_MODEL`
+（可加 `_1` / `_2` 序号）和 `AI_OLLAMA_ENABLED=true`。
+
+**桌面通知**：监控设置里勾选「同时弹系统桌面通知」；需 `pip install plyer`（可选，
+不装只跳过桌面弹窗，Webhook 不受影响）。只对起爆/买卖点/涨跌提醒等级别弹窗。
+
+**盘后归档**:
+
+```bash
+cd sts
+.venv/bin/python -m sts.monitor.archive             # 今天
+.venv/bin/python scripts/post_market_archive.py     # 等价入口，适合定时任务
+```
+
+监控进程在 15:30 后也会自动归档当天数据一次，无需额外定时器；
+若当天监控未运行，再手动执行上面的命令即可。
+
+### 校准矩阵升级
+
+`python -m sts.backtest.calibration` 现在同时输出一维 `scores` 与二维
+`regimes`（市场状态 × 分数 → 胜率/平均收益）。个股页优先展示当前 Regime 下的
+同分历史，AI Prompt 也会带上「risk_off 下同分信号历史次日胜率 X%」的上下文；
+该 Regime 样本不足时自动退回全样本，并标明口径。
+
+### 测试
+
+```bash
+cd sts
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+新增覆盖：数据切源/熔断（`test_feed`）、LLM 路由（`test_llm_router`）、
+证据反查（`test_evidence`）、组合风控（`test_risk_guard`）、规则链（`test_filter_chain`）、
+策略解耦（`test_strategy_split`）、事件/归档（`test_events_archive`）、
+二维校准（`test_calibration`）、交易记账（`test_trades`）、交易分析（`test_trade_analytics`）、
+红黑榜判定（`test_board`）、导入校验（`test_importers`）。
 
 ---
 
@@ -566,31 +833,108 @@ export AI_MODEL="deepseek-chat"
 
 ```
 sts/
-├── app.py                  # 单文件应用（数据层 / 指标层 / 分析层 / UI 层）
-├── scanner.py              # 全市场强势选股（涨幅/量比/成交额初筛 + v2 信号）
-├── entry_rules.py          # 起爆/低吸规则（五日位置 + 两级预警 + 风控）
-├── ignition.py             # 盘前蓄势池构建 / 读写
-├── signal_engine.py        # 信号引擎 v2（市场状态 / 熔断 / 公告 / 仓位）
-├── monitor_runner.py       # 独立监控进程（不依赖浏览器页面）
-├── requirements.txt        # 依赖清单
-├── install.sh              # 一键安装
-├── run.sh                  # 一键启动
-├── README.md
-├── .streamlit/config.toml  # 本地运行配置
-├── data/                   # 本地持仓数据（已 gitignore）
-│   ├── portfolio.csv
-│   └── portfolio_meta.json
-└── .venv/                  # 虚拟环境（安装后生成，已 gitignore）
+├── app.py                      # Streamlit 入口（薄壳，调用 sts.ui.dashboard.main）
+├── monitor_runner.py           # 独立监控入口（薄壳）
+├── sts/
+│   ├── paths.py                # 统一锚定 data/、data/cache/、.cache/、reports/
+│   ├── core/                   # 通用层（不依赖业务）
+│   │   ├── constants.py        # 颜色、TTL、组合列等常量
+│   │   ├── common.py           # 异常、数值清洗、重试/超时、格式化
+│   │   ├── breaker.py          # 指数退避重试 + 熔断冷却（数据/LLM 共用）
+│   │   ├── json_cache.py       # 内存 + JSON 文件双层缓存
+│   │   ├── indicators.py       # MA / MACD / RSI / ATR
+│   │   └── calendar.py         # 交易日历 / 交易时段
+│   ├── data/                   # 数据适配层
+│   │   ├── feed.py             # 统一数据源抽象 / 切源 / 熔断（腾讯→东财→新浪→缓存）
+│   │   ├── market.py           # 行情 / 日线 / 分时 / 资金流 / 两融（委托 feed）
+│   │   ├── universe.py         # 股票池 / 搜索
+│   │   ├── portfolio_store.py  # 持仓本地读写
+│   │   ├── fund_flow.py
+│   │   ├── margin_data.py
+│   │   ├── free_float.py
+│   │   ├── industry_map.py
+│   │   ├── sector_heat.py
+│   │   ├── sector_screener.py
+│   │   └── global_market.py    # 全球指数 / 大宗商品 / 行业板块（腾讯+新浪，东财降级）
+│   ├── services/
+│   │   ├── market.py           # load_market_data：行情 + 指标 + v2 信号组装
+│   │   ├── trades.py           # 交易记账（成本/现金/T+1/流水/统计）
+│   │   ├── trade_analytics.py  # 交易分析指标 / 权益曲线 / 回撤 / 日历
+│   │   ├── importers.py        # 持仓/流水导入、列映射、校验、去重、备份
+│   │   ├── ai_diagnosis.py     # 单股两阶段诊断 + 确定性闸门
+│   │   ├── llm_router.py       # 多 LLM 供应商路由 / 熔断 / 本地 Ollama
+│   │   ├── evidence.py         # AI 证据数值与真实行情算术反查
+│   │   └── portfolio_diagnosis.py  # 组合级两阶段诊断 + 闸门 P0–P5
+│   ├── strategy/               # 策略层
+│   │   ├── daily.py            # evaluate_trade_signal / build_signals
+│   │   ├── entry_rules.py      # 起爆/低吸（五日位置 + 两级预警 + 风控）
+│   │   ├── conditions.py       # 市场环境（指数状态 / 广度 / 趋势否决）
+│   │   ├── signals.py          # 纯技术评分（v1 ±3 分制）
+│   │   ├── exits.py            # 结构止损 / 防守止损
+│   │   ├── risk_guard.py       # 组合集中度 / 总敞口 / 回撤熔断
+│   │   ├── filter_chain.py     # 可配置选股规则链
+│   │   ├── signal_engine.py    # v2 编排：环境 + 评分 + 否决 + 仓位 + 止损
+│   │   ├── scanner.py          # 全市场强势选股
+│   │   ├── ignition.py         # 盘前蓄势池
+│   │   └── strategies.py
+│   ├── monitor/                # 监控 subsystem
+│   │   ├── state.py            # 监控配置 / 状态
+│   │   ├── push.py             # webhook / 冷却 / 推送日志 / 单实例锁
+│   │   ├── events.py           # 事件队列（queue.Queue）+ 事件落盘
+│   │   ├── notifier.py         # Webhook 重试 / 桌面通知 / 多通道扇出
+│   │   ├── archive.py          # 盘后归档到 data/history_signals/
+│   │   ├── signals.py          # 日线+分时快照 / 综合信号 / 交易时段
+│   │   ├── pool.py             # 蓄势池 / 涨跌阈值 / 摘要
+│   │   ├── loop.py             # _monitor_loop / start / stop
+│   │   └── runner.py
+│   └── ui/
+│       ├── shell.py            # 外框：标题栏 / 侧边栏搜索 / st.navigation 路由（约 360 行）
+│       ├── router.py           # 路由表与 go()/route()/set_param()，唯一导航入口
+│       ├── jobs.py             # 后台任务表（AI 报告等长任务，带 TTL 清理）
+│       ├── scan.py             # 持仓技术扫描（带缓存，供持仓/扫描页共用）
+│       ├── styles.py           # CSS / 指标卡
+│       ├── signals.py          # 信号渲染
+│       ├── charts.py           # K 线 / 分时 / 多票图表
+│       ├── analysis.py         # AI 上下文 / LLM / 本地报告
+│       ├── components/         # 跨页面复用块（页面之间不再互相 import）
+│       │   ├── report_panel.py   # AI 报告面板：后台任务 + 轮询 + 闸门链 + 下载
+│       │   ├── import_wizard.py  # 导入向导：模板→映射→校验→备份→落盘
+│       │   ├── holding_editor.py # 持仓校正 / OCR / 手工编辑
+│       │   └── symbol_picker.py  # 公共标的切换：URL > 最近浏览 > 持仓 > 自选
+│       └── pages/
+│           ├── overview.py     # 总览：交易分析报告（首页）
+│           ├── market_overview.py  # 市场全景：全球指数 / 大宗商品 / A股行业
+│           ├── chart.py        # 行情：盘面 + 单股看盘 + AI 技术面诊断
+│           ├── watchlist.py    # 自选与批量（scope 参数）
+│           ├── portfolio.py    # 持仓：组合概览 / 持仓表 / 技术扫描 / AI 组合诊断
+│           ├── trades.py       # 交易：记一笔 + 流水
+│           ├── screener.py     # 扫描：红榜 / 黑榜 / 蓄势池
+│           ├── monitor.py      # 监控：启动 / 推送配置
+│           └── settings.py     # 设置：数据 / AI / 显示
+├── scripts/                    # 一次性 / 离线脚本
+├── reports/                    # 回测 / 模拟输出 CSV
+├── tests/
+├── data/                       # 持久化输入 + data/cache 运行缓存
+├── .cache/                     # 日线历史 CSV 缓存
+├── requirements.txt
+├── install.sh
+└── run.sh
 ```
 
-代码内部分层清晰，方便后续移植到 Rust / GPUI：
+分层约定：
 
-- **数据层**：AkShare 快照 + 日线，带缓存、重试、超时
-- **指标层**：`calculate_indicators` 等纯函数，无 UI 依赖
-- **分析层**：`build_context` / `local_analysis` / `call_llm`
-- **UI 层**：Streamlit 渲染，只消费以上结果
+- **入口层**：根目录只保留 `app.py` / `monitor_runner.py` 两个薄壳
+- **core**：不依赖业务；任何模块都可以用
+- **data**：只取数、缓存、清洗，不做策略判断
+- **services**：把「行情 + 指标 + 信号」组装成页面/回测要的对象
+- **strategy**：纯逻辑优先，回测复用
+- **monitor**：独立子系统，不依赖 Streamlit 页面
+- **ui**：只做渲染；页面在 `ui/pages/`，共享组件在 `ui/`
+- **路径**：统一走 `sts.paths`，模块再搬家也不会写错 `data/`
 
----
+`sts.ui.dashboard` 保留了对旧 `app` 命名空间的全部重导出（`_fetch_history`、
+`_monitor_loop`、`evaluate_trade_signal` 等），所以 `scanner`、`fund_flow`、
+回测脚本和外部调用不需要改。
 
 ## 常见问题
 
@@ -602,9 +946,10 @@ sts/
 名称优先来自腾讯实时行情；如果实时源全部不可用，会回退显示代码。
 稍后刷新即可恢复。
 
-**Q: 为什么行业显示“—”？**  
-行业字段来自东方财富个股资料。为避免触发限流，实时源为腾讯时不会主动请求
-东方财富资料接口，因此行业可能为空；名称、价格、市值不受影响。
+**Q: 为什么行业显示“未分类”？ETF 是不是没有行业？**  
+是。行业字段来自东方财富个股资料，**宽基 ETF 没有单一行业归属**，数据源取不到时统一记为
+「未分类」，不再显示成占位符「—」。行业集中度只在行业识别覆盖 ≥60% 股票市值时判断；
+覆盖不足（典型是一篮子宽基 ETF）会跳过这一项，不会把「—」当成一个行业去算集中度。
 
 **Q: 支持港股 / 美股吗？**  
 当前聚焦沪深京 A 股。数据层已抽象，后续可扩展 `stock_hk_hist` / `stock_us_hist`。

@@ -15,7 +15,7 @@ import pandas as pd
 STS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(STS))
 
-import entry_rules as er  # noqa: E402
+from sts.strategy import entry_rules as er  # noqa: E402
 
 
 def make_df(n=40, end=10.0, amp=1.6, bearish=False):

@@ -1,0 +1,117 @@
+{
+  "id": "25e7590312",
+  "registered_at": "2026-11-29T21:16:21",
+  "hypothesis": "在 spike（尖峰）与 extreme_tr（极端区间）两个周期内，被 N3b 形态拦下的多头样本，未来 5 个交易日收益高于未被拦下的对照——即这些周期里的「末端形态」更常是中继而非反转，拦截方向相反。",
+  "mechanism": "尖峰是趋势点火、极端区间是波动扩张；此时的窄幅整理更像中继旗形（continuation），而不是最终旗形。若假设成立，N3b 只应在通道/普通区间里作提示，在尖峰/极端区间反而要放开。",
+  "sample": "300 只沪深 A 股（seed=20261130；剔除 ETF、ST、688/689/8/4 开头），2022-01-04~2026-11-28 日线；从第 60 根 K 线起每 2 个交易日取一个样本；仅保留 Always-In 为 long / long_weak 的样本；分析子集 = pa_structure 判定 regime ∈ {spike, extreme_tr}。",
+  "metric": "未来 5 个交易日收盘收益 fwd5 = close[t+5]/close[t]-1；diff = mean(fwd5|blocked) − mean(fwd5|control)，本假设预期 diff > 0。",
+  "success_criteria": "子集内 blocked 样本 ≥100；IS 与 OOS 的 diff 同为正；日期分层置换双侧 p < 0.05；diff ≥ +0.5%（经济意义）。四条同时满足才算 confirmed。",
+  "placebo": "在子集内按交易日分层，把 blocked 标签在当日样本间随机置换 400 次，保持市场共同涨跌与横截面构成，统计 |diff| 的经验 p。",
+  "code_hash": "f25d5786dc5e352a",
+  "code_paths": [
+    "sts/strategy/pa_structure.py",
+    "sts/services/ai_diagnosis.py"
+  ],
+  "status": "completed",
+  "result": {
+    "card_id": "25e7590312",
+    "registered_at": "2026-11-29T21:16:21",
+    "code_hash": "f25d5786dc5e352a",
+    "tag": "pa_n3b_regime",
+    "subset": [
+      "spike",
+      "extreme_tr"
+    ],
+    "expected_sign": "+",
+    "universe_n": 300,
+    "samples_all": 62943,
+    "samples_subset": 3052,
+    "blocked_n": 222,
+    "control_n": 2830,
+    "blocked_mean": 0.001178,
+    "control_mean": 0.006066,
+    "diff": -0.004887,
+    "is_diff": 0.002337,
+    "oos_diff": -0.016511,
+    "split_date": "2024-11-06",
+    "placebo": {
+      "p": 0.4319,
+      "reps": 300,
+      "mean": -0.003554
+    },
+    "bootstrap_ci": {
+      "low": -0.020509,
+      "high": 0.007938,
+      "mean": -0.005385
+    },
+    "full_diff": -0.003315,
+    "watch_diff": 0.00397,
+    "by_regime": [
+      {
+        "regime": "trading_range",
+        "n": 29874,
+        "blocked_n": 1827,
+        "diff": -0.000666
+      },
+      {
+        "regime": "normal_channel",
+        "n": 18661,
+        "blocked_n": 2811,
+        "diff": -0.002922
+      },
+      {
+        "regime": "tight_channel",
+        "n": 8471,
+        "blocked_n": 1811,
+        "diff": -0.004093
+      },
+      {
+        "regime": "broad_channel",
+        "n": 2575,
+        "blocked_n": 207,
+        "diff": -0.014429
+      },
+      {
+        "regime": "extreme_tr",
+        "n": 1985,
+        "blocked_n": 91,
+        "diff": 0.002052
+      },
+      {
+        "regime": "spike",
+        "n": 1067,
+        "blocked_n": 131,
+        "diff": 0.001308
+      },
+      {
+        "regime": "unknown",
+        "n": 310,
+        "blocked_n": 13,
+        "diff": 0.016652
+      }
+    ],
+    "verdict": "not_found",
+    "verdict_reasons": [
+      "IS +0.0023 与 OOS -0.0165 反号",
+      "方向与假设相反（diff ≤ 0）"
+    ],
+    "checked_at": "2026-11-29T21:31:57"
+  },
+  "verdict": "not_found",
+  "extra": {
+    "tag": "pa_n3b_regime",
+    "subset": [
+      "spike",
+      "extreme_tr"
+    ],
+    "expected_sign": "+",
+    "universe_n": 300,
+    "seed": 20261130,
+    "min_blocked": 100,
+    "min_effect": 0.005,
+    "step": 2,
+    "fwd": 5,
+    "start": "20220101",
+    "end": "20261128"
+  }
+}

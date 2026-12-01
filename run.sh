@@ -13,6 +13,15 @@ fi
 
 PORT="${STS_PORT:-8501}"
 
+# 端口被占用时给一句人话，而不是抛 OSError / 页面白屏
+if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN >/dev/null 2>&1; then
+  echo "⚠️ 端口 ${PORT} 已被占用，可能已经有一个 STS 在运行："
+  echo "   http://127.0.0.1:${PORT}"
+  echo "   先停止旧进程：kill \$(lsof -tiTCP:${PORT} -sTCP:LISTEN)"
+  echo "   或换端口启动：STS_PORT=8601 ./run.sh"
+  exit 1
+fi
+
 echo "🚀 STS 启动中：http://127.0.0.1:${PORT}"
 echo "   按 Ctrl+C 停止"
 echo

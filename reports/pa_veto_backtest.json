@@ -1,0 +1,25 @@
+{
+  "card_id": "1243b58874",
+  "registered_at": "2026-11-29T21:40:54",
+  "code_hash": "4308ba71f401dbb8",
+  "stocks": 198,
+  "candidates": 3751,
+  "picked": 1770,
+  "vetoed": 1088,
+  "kept": 682,
+  "vetoed_fwd5": -0.884,
+  "kept_fwd5": 0.715,
+  "diff": -1.599,
+  "is_diff": -2.048,
+  "oos_diff": -0.468,
+  "split_date": "2026-04-29",
+  "placebo": {
+    "p": 0.0025,
+    "reps": 400
+  },
+  "verdict": "confirmed",
+  "verdict_reasons": [
+    "IS/OOS 同号且 p=0.003 < 0.05"
+  ],
+  "checked_at": "2026-11-29T21:42:38"
+}

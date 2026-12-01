@@ -1,0 +1,53 @@
+{
+  "id": "854cc169a2",
+  "registered_at": "2026-11-29T21:40:27",
+  "hypothesis": "在出现买点的选股候选里，被 PA 结构否决（周期为 extreme_tr/unknown，或 2×ATR 止损 >7%）的样本，未来 5 个交易日（扣 0.15% 成本）收益低于未被否决的样本——即否决器剔掉的是更差的交易。",
+  "mechanism": "极端区间/结构不明与止损装不下，本身是风险约束；只有当它们同时对应更差的远期收益时，否决器才值得保留。若两者无差别，它只是减少了机会。",
+  "sample": "200 只随机沪深 A 股（seed=42，剔除 ETF/ST/688/689），2025-01-01~2026-11-20 日线；样本 = 通过初筛（涨幅 1.5%~9.5%、量比≥1.2、成交额≥1.5 亿）且出现买点、并且至少有 60 根历史 K 线可算结构的候选；T 日收盘出信号，T+1 开盘买入。",
+  "metric": "fwd5 = 收盘(T+5)/开盘(T+1)-1 − 0.15%；主统计量 diff = mean(fwd5|vetoed) − mean(fwd5|kept)，本假设预期 diff < 0。",
+  "success_criteria": "vetoed 样本 ≥60；按时间中位数分半后 IS 与 OOS 的 diff 同为负；日期分层置换双侧 p < 0.05。三条同时满足才算 confirmed。",
+  "placebo": "在买点入选样本内按交易日分层，把 veto 标签在当日样本间置换 400 次，保持市场共同涨跌与横截面构成，统计 |diff| 的经验 p。",
+  "code_hash": "4308ba71f401dbb8",
+  "code_paths": [
+    "sts/strategy/pa_structure.py",
+    "sts/strategy/scanner.py"
+  ],
+  "status": "completed",
+  "result": {
+    "card_id": "854cc169a2",
+    "registered_at": "2026-11-29T21:40:27",
+    "code_hash": "4308ba71f401dbb8",
+    "stocks": 12,
+    "candidates": 124,
+    "picked": 64,
+    "vetoed": 33,
+    "kept": 31,
+    "vetoed_fwd5": -3.951,
+    "kept_fwd5": -0.911,
+    "diff": -3.04,
+    "is_diff": -4.433,
+    "oos_diff": -1.332,
+    "split_date": "2026-07-06",
+    "placebo": {
+      "p": 0.7681,
+      "reps": 400
+    },
+    "verdict": "not_found",
+    "verdict_reasons": [
+      "安慰剂 p=0.768 ≥ 0.05：与随机基线无差别",
+      "vetoed 样本 33 < 60，功效不足"
+    ],
+    "checked_at": "2026-11-29T21:40:47"
+  },
+  "verdict": "not_found",
+  "extra": {
+    "tag": "pa_veto_backtest",
+    "expected_sign": "-",
+    "min_blocked": 60,
+    "universe_n": 200,
+    "days": 250,
+    "fwd": 5,
+    "cost": 0.0015,
+    "seed": 42
+  }
+}

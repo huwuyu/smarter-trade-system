@@ -11,7 +11,7 @@ import pandas as pd
 STS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(STS))
 
-import backtest_portfolio as bp  # noqa: E402
+from sts.backtest import portfolio as bp  # noqa: E402
 
 
 def make_df(opens, closes, highs=None, lows=None):

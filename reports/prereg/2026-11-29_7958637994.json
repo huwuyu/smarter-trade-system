@@ -1,0 +1,94 @@
+{
+  "id": "7958637994",
+  "registered_at": "2026-11-29T21:08:55",
+  "hypothesis": "N3b 拦下的多头候选（出现最终旗形 / 主要趋势反转 / 三推楔形），未来 5 个交易日收益低于同一批「Always-In 偏多」中未被拦下的样本，即拦截方向正确（被拦的更差）。",
+  "mechanism": "最终旗形、MTR、三推楔形描述的是趋势末端的失败尝试；若标签携带信息，被拦样本的远期收益应显著更差。若两者无差别，说明标签只是描述性词汇，N3b 应降级为提示。",
+  "sample": "data/stock_universe.csv 中 60 只沪深 A 股（seed=20261129；剔除 ETF、ST、688/689/8/4 开头），2022-01-04~2026-11-28 日线；从第 60 根 K 线起每 2 个交易日取一个样本；仅保留 pa_structure 判定 Always-In 为 long / long_weak 的样本。",
+  "metric": "未来 5 个交易日收盘收益 fwd5 = close[t+5]/close[t]-1（不扣成本，因这是过滤器比较）；主统计量 diff = mean(fwd5|blocked) − mean(fwd5|control)。",
+  "success_criteria": "blocked 样本 ≥100；按时间中位数分半后 IS 与 OOS 的 diff 同为负；日期分层置换安慰剂双侧 p < 0.05。三条同时满足才算 confirmed。",
+  "placebo": "在每个交易日内，把 blocked 标签在当日 eligible 样本之间随机置换 300 次，保持市场共同涨跌和横截面构成不变，统计 |diff| 的经验 p 值。",
+  "code_hash": "c873fc30c56c4824",
+  "code_paths": [
+    "sts/strategy/pa_structure.py",
+    "sts/services/ai_diagnosis.py"
+  ],
+  "status": "completed",
+  "result": {
+    "card_id": "7958637994",
+    "registered_at": "2026-11-29T21:08:55",
+    "code_hash": "c873fc30c56c4824",
+    "universe_n": 60,
+    "samples": 12971,
+    "blocked_n": 1464,
+    "control_n": 11507,
+    "blocked_mean": 0.002931,
+    "control_mean": 0.002481,
+    "diff": 0.00045,
+    "is_diff": -0.002828,
+    "oos_diff": 0.003325,
+    "split_date": "2024-10-17",
+    "placebo": {
+      "p": 0.8605,
+      "reps": 300,
+      "mean": -0.001465,
+      "p_negative_tail": 0.8472
+    },
+    "bootstrap_ci": {
+      "low": -0.004739,
+      "high": 0.006018,
+      "mean": 0.000573
+    },
+    "watch_diff": 0.002219,
+    "by_regime": [
+      {
+        "regime": "trading_range",
+        "n": 6101,
+        "blocked_n": 388,
+        "diff": -0.000413
+      },
+      {
+        "regime": "normal_channel",
+        "n": 3884,
+        "blocked_n": 604,
+        "diff": -0.002777
+      },
+      {
+        "regime": "tight_channel",
+        "n": 1757,
+        "blocked_n": 374,
+        "diff": -0.001974
+      },
+      {
+        "regime": "broad_channel",
+        "n": 495,
+        "blocked_n": 38,
+        "diff": -0.001228
+      },
+      {
+        "regime": "extreme_tr",
+        "n": 408,
+        "blocked_n": 26,
+        "diff": 0.023354
+      },
+      {
+        "regime": "spike",
+        "n": 245,
+        "blocked_n": 29,
+        "diff": 0.122845
+      },
+      {
+        "regime": "unknown",
+        "n": 81,
+        "blocked_n": 5,
+        "diff": 0.006924
+      }
+    ],
+    "verdict": "not_found",
+    "verdict_reasons": [
+      "IS -0.0028 与 OOS +0.0033 反号",
+      "被拦样本收益并不更低（diff ≥ 0），拦截方向未得到支持"
+    ],
+    "checked_at": "2026-11-29T21:12:38"
+  },
+  "verdict": "not_found"
+}

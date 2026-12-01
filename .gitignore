@@ -3,5 +3,5 @@ __pycache__/
 *.pyc
 .DS_Store
 .cache/
-data/
+/data/
 .streamlit/secrets.toml

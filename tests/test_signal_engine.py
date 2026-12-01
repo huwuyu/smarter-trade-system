@@ -14,7 +14,7 @@ import pandas as pd
 STS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(STS))
 
-import signal_engine as se  # noqa: E402
+from sts.strategy import signal_engine as se  # noqa: E402
 
 
 def make_df(closes, volumes=None, highs=None, lows=None):
@@ -137,10 +137,12 @@ class EvaluateTest(unittest.TestCase):
         self.assertIn("history", res)
 
     def test_base_signal_matches_app(self):
-        import app
+        from sts.data.portfolio_store import normalize_portfolio
+        from sts.strategy.daily import evaluate_trade_signal
+        from sts.monitor.pool import _chg_alert_reason, _vol_threshold
         vec = dict(price=10.5, ma5=10.2, ma20=9.8, dif=0.2, dea=0.1, macd=0.2,
                    rsi=45, change_pct=1.2, volume_ratio=1.6, high20=11.0, low20=9.0)
-        a = app.evaluate_trade_signal(vec["price"], vec["ma5"], vec["ma20"],
+        a = evaluate_trade_signal(vec["price"], vec["ma5"], vec["ma20"],
                                       vec["dif"], vec["dea"], vec["macd"], vec["rsi"],
                                       vec["change_pct"], vec["volume_ratio"],
                                       vec["high20"], vec["low20"])
@@ -174,7 +176,7 @@ class NewFiltersTest(unittest.TestCase):
 
 class MeanReversionTest(unittest.TestCase):
     def test_oversold_generates_buy_with_stop_and_hold(self):
-        import strategies
+        from sts.strategy import strategies
         closes = [10.0] * 30 + [9.2]   # 单日急跌，跌破布林下轨
         df = make_df(closes)
         df.loc[df.index[-1], "RSI14"] = 22.0
@@ -185,7 +187,7 @@ class MeanReversionTest(unittest.TestCase):
         self.assertEqual(last["time_stop"], 3)
 
     def test_rebound_generates_sell(self):
-        import strategies
+        from sts.strategy import strategies
         df = make_df([10.0] * 40)
         df.loc[df.index[-1], "RSI14"] = 62.0
         self.assertEqual(strategies.build_mr_signals(df)[-1]["signal"], "卖点信号")
@@ -193,7 +195,7 @@ class MeanReversionTest(unittest.TestCase):
 
 class ScannerTest(unittest.TestCase):
     def test_board_filter_excludes_star_and_bse(self):
-        import scanner
+        from sts.strategy import scanner
         self.assertFalse(scanner._allowed("688001"))
         self.assertFalse(scanner._allowed("689009"))
         self.assertFalse(scanner._allowed("830799"))
@@ -204,7 +206,7 @@ class ScannerTest(unittest.TestCase):
         self.assertTrue(scanner._allowed("300750", exclude_gem=False))
 
     def test_screen_thresholds(self):
-        import scanner
+        from sts.strategy import scanner
         quotes = {
             "600000": {"name": "A", "price": 10.0, "pct": 3.0, "amount": 5e8, "vr": 2.0},
             "000001": {"name": "B", "price": 10.0, "pct": 0.5, "amount": 5e8, "vr": 2.0},
@@ -219,28 +221,28 @@ class ScannerTest(unittest.TestCase):
 
 class MarginTest(unittest.TestCase):
     def test_classify_levels(self):
-        import margin_data as md
+        from sts.data import margin_data as md
         self.assertEqual(md.classify(9e8, 100.0)["level"], "high")   # 9%
         self.assertEqual(md.classify(6e8, 100.0)["level"], "mid")    # 6%
         self.assertEqual(md.classify(1e8, 100.0)["level"], "low")    # 1%
         self.assertIsNone(md.classify(None, 100.0)["ratio"])
 
     def test_free_float_basis_thresholds(self):
-        import margin_data as md
+        from sts.data import margin_data as md
         # 自由流通口径阈值更高：9% 只算中等，13% 才算偏重
         self.assertEqual(md.classify(9e8, 100.0, "free")["level"], "mid")
         self.assertEqual(md.classify(13e8, 100.0, "free")["level"], "high")
         self.assertEqual(md.classify(2e8, 100.0, "free")["level"], "low")
 
     def test_free_float_cap(self):
-        import free_float
+        from sts.data import free_float
         self.assertIsNone(free_float.free_float_cap("600030", None))
         q = free_float._quarter_ends(4)
         self.assertEqual(len(q), 4)
         self.assertTrue(all(len(x) == 8 and x.endswith(("0331", "0630", "0930", "1231")) for x in q))
 
     def test_position_multiplier(self):
-        import margin_data as md
+        from sts.data import margin_data as md
         self.assertEqual(md.position_multiplier({"level": "high"}, None), 0.6)
         self.assertEqual(md.position_multiplier({"level": "mid"}, None), 0.8)
         self.assertEqual(md.position_multiplier({"level": "low"}, 25.0), 0.8)  # 融资快速加仓
@@ -249,14 +251,14 @@ class MarginTest(unittest.TestCase):
 
 class IndustryMapTest(unittest.TestCase):
     def test_map_loaded(self):
-        import industry_map as im
+        from sts.data import industry_map as im
         m = im.load_map()
         self.assertGreater(len(m), 3000)
         sample = next(iter(m.values()))
         self.assertIn("industry_name", sample)
 
     def test_industry_daily_and_strength(self):
-        import industry_map as im
+        from sts.data import industry_map as im
         m = im.load_map()
         codes = list(m.keys())[:2]
         q = {c: {"pct": 3.0} for c in codes}
@@ -270,14 +272,14 @@ class IndustryMapTest(unittest.TestCase):
 
 class FundFlowTest(unittest.TestCase):
     def test_describe(self):
-        import fund_flow as ff
+        from sts.data import fund_flow as ff
         txt = ff.describe({"main_net": 1.2e8, "main_pct": 8.5})
         self.assertIn("净流入", txt)
         self.assertIn("+1.20 亿", txt)
         self.assertIn("暂无数据", ff.describe(None))
 
     def test_high_vr_outflow_is_skipped(self):
-        import scanner
+        from sts.strategy import scanner
         base = {"name": "双鹭药业", "price": 5.11, "pct": 4.29, "amount": 5e8,
                 "vr": 5.0, "float_mv": 100.0, "high": 5.2, "low": 5.0,
                 "volume": 9e6, "retrace": 0.2, "vwap": 5.0}
@@ -289,27 +291,27 @@ class FundFlowTest(unittest.TestCase):
 
 class AlertReasonTest(unittest.TestCase):
     def test_volume_aware_reason(self):
-        import app
-        self.assertIn("放量下跌", app._chg_alert_reason(-4.2, 2.1))
-        self.assertIn("缩量下跌", app._chg_alert_reason(-4.2, 0.8))
-        self.assertIn("缩量上涨", app._chg_alert_reason(4.2, 0.7))
-        self.assertNotIn("缩量", app._chg_alert_reason(4.2, 1.9))
-        self.assertEqual(app._chg_alert_reason(-3.1, None), "跌幅 -3.10%")
-        self.assertIn("阈值 6.1%", app._chg_alert_reason(-6.2, 2.0, 6.1))
-        th = app._vol_threshold("510360")
+        from sts.monitor.pool import _chg_alert_reason, _vol_threshold
+        self.assertIn("放量下跌", _chg_alert_reason(-4.2, 2.1))
+        self.assertIn("缩量下跌", _chg_alert_reason(-4.2, 0.8))
+        self.assertIn("缩量上涨", _chg_alert_reason(4.2, 0.7))
+        self.assertNotIn("缩量", _chg_alert_reason(4.2, 1.9))
+        self.assertEqual(_chg_alert_reason(-3.1, None), "跌幅 -3.10%")
+        self.assertIn("阈值 6.1%", _chg_alert_reason(-6.2, 2.0, 6.1))
+        th = _vol_threshold("510360")
         self.assertGreaterEqual(th, 2.0)
         self.assertLessEqual(th, 12.0)
 
 
 class PortfolioTest(unittest.TestCase):
     def test_zero_qty_rows_are_cleared(self):
-        import app
+        from sts.data.portfolio_store import normalize_portfolio
         df = pd.DataFrame([{
             "代码": "002384", "名称": "东山精密", "持仓数量": 0, "成本价": 0,
             "现价": 84.37, "市值": 219362.0, "浮动盈亏": -80106.0, "盈亏比例": -26.7,
             "自选": True, "可用数量": 0, "资产类型": "股票", "板块": "—", "备注": "",
         }])
-        out = app.normalize_portfolio(df)
+        out = normalize_portfolio(df)
         row = out.iloc[0]
         self.assertEqual(float(row["市值"]), 0.0)
         self.assertEqual(float(row["浮动盈亏"]), 0.0)

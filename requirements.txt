@@ -11,3 +11,6 @@ streamlit-searchbox>=0.1.24
 pypinyin>=0.50
 
 streamlit-autorefresh>=1.0
+
+# 可选：桌面原生通知（不装也能运行，只是不弹系统通知）
+# plyer>=2.1
