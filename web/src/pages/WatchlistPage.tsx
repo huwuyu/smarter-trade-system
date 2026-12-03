@@ -1,5 +1,5 @@
 /** S7 自选：类型 tab + 列表/迷你图 + 持仓标记。 */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { AppShell } from '@/components/AppShell'
 import { Tabs } from '@/components/Tabs'
@@ -8,9 +8,15 @@ import { useAsync } from '@/hooks/useAsync'
 import { Button, Card, Chip, DataTable, EmptyState, LoadingRows, Notice, type Column } from '@/components/ui'
 import { DayRangeBar, Sparkline } from '@/components/charts'
 import { useIntradayMap } from '@/hooks/useIntradayMap'
-import { classNames, fmtNum, fmtPct, fmtQty, fmtSigned, toneOf } from '@/lib/format'
+import { classNames, fmtNum, fmtPct, fmtQty, fmtSigned, isNum, toneOf } from '@/lib/format'
 import type { BatchQuote, WatchRow } from '@/types/api'
-import { IconChart, IconList, IconStar } from '@/components/Icons'
+import { IconChart, IconList, IconPlus, IconStar } from '@/components/Icons'
+
+const SORT_TABS = [
+  { key: 'default', label: '默认' },
+  { key: 'pct_desc', label: '涨幅' },
+  { key: 'pct_asc', label: '跌幅' },
+]
 
 const KIND_TABS = [
   { key: 'all', label: '全部' },
@@ -24,7 +30,11 @@ export default function WatchlistPage() {
   const [params, setParams] = useSearchParams()
   const kind = params.get('type') || 'all'
   const view = (params.get('view') as 'list' | 'mini') || 'list'
+  const sort = params.get('sort') || 'default'
   const [nonce, setNonce] = useState(0)
+  const [addCode, setAddCode] = useState('')
+  const [addError, setAddError] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
 
   const watchlist = useAsync(() => api.watchlist(kind), [kind, nonce])
   const codes = useMemo(
@@ -51,8 +61,42 @@ export default function WatchlistPage() {
     setParams(next, { replace: true })
   }
 
-  const rows = watchlist.data?.rows ?? []
+  const rows = useMemo(() => watchlist.data?.rows ?? [], [watchlist.data])
   const counts = watchlist.data?.counts
+
+  // R6：按当日涨跌幅排序（场外基金没有实时涨跌幅，排在最后）
+  const sortedRows = useMemo(() => {
+    if (sort === 'default') return rows
+    const direction = sort === 'pct_desc' ? -1 : 1
+    return [...rows].sort((a, b) => {
+      const left = quoteMap.get(a.code)?.pct
+      const right = quoteMap.get(b.code)?.pct
+      if (!isNum(left) && !isNum(right)) return 0
+      if (!isNum(left)) return 1
+      if (!isNum(right)) return -1
+      return (left - right) * direction
+    })
+  }, [rows, sort, quoteMap])
+
+  const handleAdd = async (event: FormEvent) => {
+    event.preventDefault()
+    const code = addCode.trim()
+    if (!/^\d{6}$/.test(code)) {
+      setAddError('请输入 6 位代码')
+      return
+    }
+    setAdding(true)
+    setAddError(null)
+    try {
+      await api.setWatch(code, true)
+      setAddCode('')
+      setNonce((value) => value + 1)
+    } catch {
+      setAddError('加入失败，请重试')
+    } finally {
+      setAdding(false)
+    }
+  }
 
   const columns: Column<WatchRow>[] = [
     {
@@ -150,6 +194,43 @@ export default function WatchlistPage() {
         <div className="flex items-center justify-between gap-4 flex-wrap">
           <Tabs items={KIND_TABS} active={kind} onChange={(key) => setParam('type', key)} />
           <div className="flex items-center gap-2">
+            <form onSubmit={handleAdd} className="flex items-center gap-1.5">
+              <input
+                value={addCode}
+                onChange={(event) => {
+                  setAddCode(event.target.value.replace(/\D/g, '').slice(0, 6))
+                  setAddError(null)
+                }}
+                inputMode="numeric"
+                placeholder="代码"
+                aria-label="输入 6 位代码加入自选"
+                className="w-[68px] h-8 px-2 rounded-input border border-hairline bg-card text-label text-ink tnum placeholder:text-ink-3 focus:outline-none"
+              />
+              <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                disabled={adding}
+                icon={<IconPlus size={14} className="text-ink-2" />}
+              >
+                加入自选
+              </Button>
+            </form>
+            <div className="flex items-center bg-sunken p-0.5 rounded-input border border-hairline">
+              {SORT_TABS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setParam('sort', item.key)}
+                  className={classNames(
+                    'px-2.5 py-1 text-sm font-medium rounded-[6px] leading-none transition-colors duration-150 nowrap',
+                    sort === item.key ? 'bg-card text-ink' : 'text-ink-2 hover:text-ink',
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
             <div className="flex items-center bg-sunken p-0.5 rounded-input border border-hairline">
               <button
                 type="button"
@@ -177,6 +258,7 @@ export default function WatchlistPage() {
           </div>
         </div>
 
+        {addError ? <Notice tone="error">{addError}</Notice> : null}
         {watchlist.error ? <Notice tone="error">自选读取失败：{watchlist.error}</Notice> : null}
 
         {watchlist.loading && !watchlist.data ? (
@@ -185,7 +267,7 @@ export default function WatchlistPage() {
           <Card padded={false} className="overflow-hidden">
             <DataTable
               columns={columns}
-              rows={rows}
+              rows={sortedRows}
               rowKey={(row) => row.code}
               onRowClick={(row) => {
                 if (row.kind === 'offfund') return
@@ -202,10 +284,10 @@ export default function WatchlistPage() {
           </Card>
         ) : (
           <div className="grid grid-cols-2 gap-4">
-            {rows.length === 0 ? (
+            {sortedRows.length === 0 ? (
               <EmptyState title="自选还是空的" hint="切回列表视图可以先看全部标的。" />
             ) : (
-              rows.map((row) => {
+              sortedRows.map((row) => {
                 const quote = quoteMap.get(row.code)
                 return (
                   <Card

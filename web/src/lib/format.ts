@@ -20,6 +20,15 @@ export function fmtMoney(value: Nullable<number> | undefined, digits = 2): strin
   return `¥${fmtNum(value, digits)}`
 }
 
+/** 成交额 / 成交量的紧凑写法：≥1 亿用「亿」，≥1 万用「万」，其余取整。 */
+export function fmtAmount(value: Nullable<number> | undefined): string {
+  if (!isNum(value)) return EMPTY
+  const abs = Math.abs(value)
+  if (abs >= 1e8) return `${(value / 1e8).toFixed(2)}亿`
+  if (abs >= 1e4) return `${(value / 1e4).toFixed(1)}万`
+  return value.toFixed(0)
+}
+
 export function fmtSigned(value: Nullable<number> | undefined, digits = 2): string {
   if (!isNum(value)) return EMPTY
   const sign = value > 0 ? '+' : ''

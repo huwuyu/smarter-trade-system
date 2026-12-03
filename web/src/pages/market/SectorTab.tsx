@@ -15,21 +15,21 @@ export interface SectorTabProps {
  */
 function heatClass(pct: number | null): string {
   if (pct === null) return 'bg-sunken text-ink-2 border-hairline'
-  if (pct >= 3) return 'bg-[#D42A22] text-white border-[#D42A22]'
-  if (pct >= 1) return 'bg-[#FBC9C4] text-[#8E1B14] border-[#F0A69F]'
-  if (pct > 0) return 'bg-[#FEF2F2] text-up border-[#F8CFCC]'
+  if (pct >= 3) return 'bg-heat-up-3 text-white border-heat-up-3'
+  if (pct >= 1) return 'bg-heat-up-2 text-heat-up-2-ink border-heat-up-3/40'
+  if (pct > 0) return 'bg-heat-up-1 text-up border-up-line'
   if (pct === 0) return 'bg-sunken text-ink-2 border-hairline'
-  if (pct > -1) return 'bg-[#ECFDF6] text-down border-[#B7E7D5]'
-  if (pct > -3) return 'bg-[#DDF9ED] text-[#05543C] border-[#B7E7D5]'
-  return 'bg-[#047857] text-white border-[#047857]'
+  if (pct > -1) return 'bg-heat-down-1 text-down border-down-line'
+  if (pct > -3) return 'bg-heat-down-2 text-heat-down-2-ink border-down-line'
+  return 'bg-heat-down-3 text-white border-heat-down-3'
 }
 
 const LEGEND = [
-  { label: '跌≥3%', className: 'bg-[#047857] text-white border-[#047857]' },
-  { label: '跌1-3%', className: 'bg-[#DDF9ED] text-[#05543C] border-[#B7E7D5]' },
+  { label: '跌≥3%', className: 'bg-heat-down-3 text-white border-heat-down-3' },
+  { label: '跌1-3%', className: 'bg-heat-down-2 text-heat-down-2-ink border-down-line' },
   { label: '平', className: 'bg-sunken text-ink-2 border-hairline' },
-  { label: '涨1-3%', className: 'bg-[#FBC9C4] text-[#8E1B14] border-[#F0A69F]' },
-  { label: '涨≥3%', className: 'bg-[#D42A22] text-white border-[#D42A22]' },
+  { label: '涨1-3%', className: 'bg-heat-up-2 text-heat-up-2-ink border-heat-up-3/40' },
+  { label: '涨≥3%', className: 'bg-heat-up-3 text-white border-heat-up-3' },
 ]
 
 export default function SectorTab({ nonce }: SectorTabProps) {
@@ -71,9 +71,10 @@ export default function SectorTab({ nonce }: SectorTabProps) {
             <div
               key={row.name}
               className={classNames(
-                'rounded-[6px] border px-2 py-2 flex flex-col justify-between min-h-[62px] cursor-default transition-shadow',
+                'rounded-[6px] border px-2 py-2 flex flex-col justify-between min-h-[62px] cursor-default transition-colors duration-150',
                 heatClass(row.pct),
-                hover === row.name ? 'shadow-card' : '',
+                // 卡片体系无投影：hover 只用内描边提亮，不用阴影
+                hover === row.name ? 'ring-1 ring-inset ring-white/25' : '',
               )}
               onMouseEnter={() => setHover(row.name)}
               onMouseLeave={() => setHover(null)}

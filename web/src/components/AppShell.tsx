@@ -11,6 +11,7 @@ import type { Clock, SearchItem } from '@/types/api'
 import { classNames } from '@/lib/format'
 import {
   IconMonitor,
+  IconMoon,
   IconRefresh,
   IconSearch,
   IconSettings,
@@ -19,6 +20,7 @@ import {
   IconSwap,
   IconTrend,
 } from './Icons'
+import { applyTheme, readTheme, saveTheme, THEME_LABEL, type Theme } from '@/lib/theme'
 
 const NAV = [
   { to: '/market', label: '行情', icon: IconTrend },
@@ -155,6 +157,13 @@ function NavItem({ to, label, icon: Icon }: { readonly to: string; readonly labe
 
 export function AppShell({ title, subtitle, children, onRefresh }: AppShellProps) {
   const [clock, setClock] = useState<Clock | null>(null)
+  const [theme, setTheme] = useState<Theme>(() => readTheme())
+
+  // 主题只落在 <html data-theme> 上，全站颜色由 CSS 变量跟着切，组件里不写死色值。
+  useEffect(() => {
+    applyTheme(theme)
+    saveTheme(theme)
+  }, [theme])
 
   useEffect(() => {
     let cancelled = false
@@ -234,12 +243,17 @@ export function AppShell({ title, subtitle, children, onRefresh }: AppShellProps
             ) : null}
             <button
               type="button"
+              onClick={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-input border border-hairline text-ink-2 text-label font-medium hover:bg-sunken transition-colors duration-150"
-              title="当前仅提供浅色主题"
-              disabled
+              title={theme === 'light' ? '切换到夜盘醒（深色）' : '切换到晨雾醒（浅色）'}
+              aria-label={theme === 'light' ? '切换到夜盘醒深色主题' : '切换到晨雾醒浅色主题'}
             >
-              <IconSun size={14} className="text-warn" />
-              <span>浅色</span>
+              {theme === 'light' ? (
+                <IconSun size={14} className="text-warn" />
+              ) : (
+                <IconMoon size={14} className="text-primary" />
+              )}
+              <span>{THEME_LABEL[theme]}</span>
             </button>
           </div>
         </header>

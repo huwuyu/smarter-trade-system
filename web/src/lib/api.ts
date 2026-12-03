@@ -40,7 +40,17 @@ export const api = {
   indices: (group?: string) => getJson<{ rows: IndexRow[]; breadth: Breadth; asof: string }>('/market/indices', { group }),
   boards: () => getJson<BoardsResponse>('/market/boards'),
   commodities: (group?: string) => getJson<{ rows: CommodityRow[]; breadth: Breadth }>('/market/commodities', { group }),
+  commodityTrend: (codes: string[], days = 20) =>
+    getJson<{ trends: Record<string, number[]>; days: number; source: string }>(
+      '/market/commodity-trend',
+      { codes: codes.join(','), days },
+    ),
   overview: () => getJson<MarketOverview>('/market/overview'),
+  indexTrend: (codes: string[], days = 20) =>
+    getJson<{ trends: Record<string, number[]>; days: number; source: string }>(
+      '/market/index-trend',
+      { codes: codes.join(','), days },
+    ),
 
   // stocks
   quote: (symbol: string) => getJson<Quote>(`/stocks/${symbol}/quote`),

@@ -299,8 +299,23 @@ export default function PositionsTab({ nonce, onChanged, onSubtitle }: Positions
           ) : (
             rows.map((row) => {
               const quote = quoteMap.get(row.code)
+              // 场外基金没有分时行情与个股详情页，与列表视图一致：不跳转。
+              const clickable = row.asset_type !== '场外基金'
+              const weightPct =
+                totalAssets && row.market_value ? (row.market_value / totalAssets) * 100 : null
               return (
-                <Card key={row.code}>
+                <Card
+                  key={row.code}
+                  onClick={
+                    clickable
+                      ? () => navigate(`/chart?symbol=${row.code}&tab=position`)
+                      : undefined
+                  }
+                  className={classNames(
+                    clickable && 'cursor-pointer hover:bg-subtle transition-colors duration-150',
+                  )}
+                  aria-label={clickable ? `打开 ${row.name} 详情` : undefined}
+                >
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-baseline gap-2">
@@ -328,6 +343,18 @@ export default function PositionsTab({ nonce, onChanged, onSubtitle }: Positions
                     />
                     <span className={classNames('tnum text-sm font-medium', toneOf(row.pnl) === 'up' ? 'text-up' : toneOf(row.pnl) === 'down' ? 'text-down' : 'text-ink')}>
                       {fmtSigned(row.pnl)} · {fmtPct(row.pnl_pct)}
+                    </span>
+                  </div>
+                  {/* 与列表视图对齐：市值、仓位、当日涨跌三个字段 */}
+                  <div className="mt-2 pt-2 border-t border-hairline flex items-center justify-between gap-2 text-label text-ink-2 tnum">
+                    <span>市值 {fmtNum(row.market_value)}</span>
+                    <span>仓位 {weightPct === null ? '—' : `${weightPct.toFixed(1)}%`}</span>
+                    <span
+                      className={classNames(
+                        toneOf(quote?.pct) === 'up' ? 'text-up' : toneOf(quote?.pct) === 'down' ? 'text-down' : 'text-ink-2',
+                      )}
+                    >
+                      当日 {fmtPct(quote?.pct)}
                     </span>
                   </div>
                 </Card>

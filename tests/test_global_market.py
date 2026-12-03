@@ -169,3 +169,33 @@ class LoaderTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class IndexCardFieldsTest(unittest.TestCase):
+    """大盘页指数卡（R1）：6 张卡的前六个口径 + 成交额换算 + 代码透传。"""
+
+    def test_a_share_leading_six_match_dashboard(self):
+        names = [name for _code, name in gm.INDEX_GROUPS["A股"]]
+        self.assertEqual(
+            names[:6],
+            ["上证指数", "深证成指", "沪深300", "创业板指", "科创50", "中证1000"],
+        )
+        # 中证500 保留在后，供其它页面继续使用
+        self.assertIn("中证500", names)
+
+    def test_load_indices_fills_code_and_amount(self):
+        gm.load_indices.clear()
+        fields = [""] * 40
+        fields[1] = "上证指数"
+        fields[2] = "000001"
+        fields[3] = "3664.02"
+        fields[31] = "-3.74"
+        fields[32] = "-0.10"
+        fields[37] = "72871992"  # 成交额：万元
+        sample = 'v_sh000001="' + "~".join(fields) + '";'
+
+        with mock.patch.object(gm, "_get_text", side_effect=lambda url, referer=None: sample if "gtimg" in url else ""):
+            rows = gm.load_indices()
+
+        first = rows[0]
+        self.assertEqual(first["code"], "sh000001")
+        self.assertAlmostEqual(first["amount"], 72871992 * 10_000)

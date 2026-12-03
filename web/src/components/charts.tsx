@@ -14,16 +14,23 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Bar, EquityPoint, IntradayFlowRow, IntradayRow } from '@/types/api'
 import { isNum } from '@/lib/format'
 
+// 图表颜色一律取 CSS 变量：切主题时 SVG 跟着换色，不用重绘逻辑。
 const C = {
-  grid: '#EAEDF7',
-  axis: '#9AA3BA',
-  up: '#D42A22',
-  down: '#087F5B',
-  line: '#2C5CE6',
-  area: '#EDF2FE',
-  ma5: '#D97706',
-  ma20: '#4F46E5',
-  vwap: '#D97706',
+  grid: 'rgb(var(--grid))',
+  axis: 'rgb(var(--axis))',
+  up: 'rgb(var(--up))',
+  down: 'rgb(var(--down))',
+  line: 'rgb(var(--chart-line))',
+  area: 'rgb(var(--chart-area))',
+  ma5: 'rgb(var(--ma5))',
+  ma20: 'rgb(var(--ma20))',
+  vwap: 'rgb(var(--ma5))',
+  upSoft: 'rgb(var(--up-soft))',
+  downSoft: 'rgb(var(--down-soft))',
+  hairline: 'rgb(var(--hairline))',
+  hairlineStrong: 'rgb(var(--hairline-strong))',
+  muted: 'rgb(var(--ink-3))',
+  surface: 'rgb(var(--card))',
 }
 
 const MONO = 'JetBrains Mono, ui-monospace, monospace'
@@ -262,8 +269,8 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
           {/* 网格与右轴刻度 */}
           {priceTicks.map((value, index) => (
             <g key={`p-${index}`}>
-              <line x1={0} x2={plotW} y1={y(value)} y2={y(value)} stroke={C.grid} strokeWidth={1} />
-              <text x={plotW + 6} y={y(value) + 3} fontSize={10} fill={C.axis} fontFamily={MONO}>
+              <line x1={0} x2={plotW} y1={y(value)} y2={y(value)} style={{ stroke: C.grid }} strokeWidth={1} />
+              <text x={plotW + 6} y={y(value) + 3} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO}>
                 {fmtPrice(value)}
               </text>
             </g>
@@ -271,12 +278,12 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
 
           {/* MA 图例 */}
           <g fontFamily={MONO} fontSize={10}>
-            <rect x={0} y={4} width={10} height={2} fill={C.ma5} />
-            <text x={14} y={9} fill={C.ma5}>
+            <rect x={0} y={4} width={10} height={2} style={{ fill: C.ma5 }} />
+            <text x={14} y={9} style={{ fill: C.ma5 }}>
               MA5 {isNum(last.MA5) ? fmtPrice(last.MA5 as number) : '—'}
             </text>
-            <rect x={96} y={4} width={10} height={2} fill={C.ma20} />
-            <text x={110} y={9} fill={C.ma20}>
+            <rect x={96} y={4} width={10} height={2} style={{ fill: C.ma20 }} />
+            <text x={110} y={9} style={{ fill: C.ma20 }}>
               MA20 {isNum(last.MA20) ? fmtPrice(last.MA20 as number) : '—'}
             </text>
           </g>
@@ -291,8 +298,8 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
             const top = Math.min(openY, closeY)
             return (
               <g key={bar.日期 ?? index}>
-                <line x1={x} x2={x} y1={y(bar.最高)} y2={y(bar.最低)} stroke={color} strokeWidth={1} />
-                <rect x={x - bodyW / 2} y={top} width={bodyW} height={Math.max(1, Math.abs(closeY - openY))} fill={color} />
+                <line x1={x} x2={x} y1={y(bar.最高)} y2={y(bar.最低)} style={{ stroke: color }} strokeWidth={1} />
+                <rect x={x - bodyW / 2} y={top} width={bodyW} height={Math.max(1, Math.abs(closeY - openY))} style={{ fill: color }} />
               </g>
             )
           })}
@@ -304,7 +311,7 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
             const anchor = y(view[index].最高)
             if (count < 9) {
               return (
-                <text key={`td-u-${index}`} x={cx} y={Math.max(padTop + 8, anchor - 5)} fontSize={8} fill={C.up} fontFamily={MONO} textAnchor="middle">
+                <text key={`td-u-${index}`} x={cx} y={Math.max(padTop + 8, anchor - 5)} fontSize={8} style={{ fill: C.up }} fontFamily={MONO} textAnchor="middle">
                   {count}
                 </text>
               )
@@ -312,10 +319,10 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
             const boxY = Math.max(padTop + 2, anchor - 27)
             return (
               <g key={`td-u-${index}`}>
-                <line x1={cx} x2={cx} y1={boxY + 13} y2={anchor - 2} stroke={C.down} strokeWidth={1} strokeDasharray="2 2" opacity={0.75} />
-                <circle cx={cx} cy={anchor} r={1.6} fill={C.down} />
-                <rect x={cx - 7} y={boxY} width={14} height={13} rx={3} fill="#ECFDF6" stroke={C.down} strokeWidth={1} />
-                <text x={cx} y={boxY + 9.5} fontSize={8} fill={C.down} fontFamily={MONO} textAnchor="middle">
+                <line x1={cx} x2={cx} y1={boxY + 13} y2={anchor - 2} style={{ stroke: C.down }} strokeWidth={1} strokeDasharray="2 2" opacity={0.75} />
+                <circle cx={cx} cy={anchor} r={1.6} style={{ fill: C.down }} />
+                <rect x={cx - 7} y={boxY} width={14} height={13} rx={3} style={{ fill: C.downSoft, stroke: C.down }} strokeWidth={1} />
+                <text x={cx} y={boxY + 9.5} fontSize={8} style={{ fill: C.down }} fontFamily={MONO} textAnchor="middle">
                   9
                 </text>
               </g>
@@ -327,7 +334,7 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
             const anchor = y(view[index].最低)
             if (count < 9) {
               return (
-                <text key={`td-d-${index}`} x={cx} y={anchor + 10} fontSize={8} fill={C.down} fontFamily={MONO} textAnchor="middle">
+                <text key={`td-d-${index}`} x={cx} y={anchor + 10} fontSize={8} style={{ fill: C.down }} fontFamily={MONO} textAnchor="middle">
                   {count}
                 </text>
               )
@@ -335,24 +342,24 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
             const boxY = anchor + 14
             return (
               <g key={`td-d-${index}`}>
-                <line x1={cx} x2={cx} y1={anchor + 2} y2={boxY} stroke={C.up} strokeWidth={1} strokeDasharray="2 2" opacity={0.75} />
-                <circle cx={cx} cy={anchor} r={1.6} fill={C.up} />
-                <rect x={cx - 7} y={boxY} width={14} height={13} rx={3} fill="#FEF2F2" stroke={C.up} strokeWidth={1} />
-                <text x={cx} y={boxY + 9.5} fontSize={8} fill={C.up} fontFamily={MONO} textAnchor="middle">
+                <line x1={cx} x2={cx} y1={anchor + 2} y2={boxY} style={{ stroke: C.up }} strokeWidth={1} strokeDasharray="2 2" opacity={0.75} />
+                <circle cx={cx} cy={anchor} r={1.6} style={{ fill: C.up }} />
+                <rect x={cx - 7} y={boxY} width={14} height={13} rx={3} style={{ fill: C.upSoft, stroke: C.up }} strokeWidth={1} />
+                <text x={cx} y={boxY + 9.5} fontSize={8} style={{ fill: C.up }} fontFamily={MONO} textAnchor="middle">
                   9
                 </text>
               </g>
             )
           })}
 
-          <polyline points={line('MA5')} fill="none" stroke={C.ma5} strokeWidth={1.2} />
-          <polyline points={line('MA20')} fill="none" stroke={C.ma20} strokeWidth={1.2} />
+          <polyline points={line('MA5')} fill="none" style={{ stroke: C.ma5 }} strokeWidth={1.2} />
+          <polyline points={line('MA20')} fill="none" style={{ stroke: C.ma20 }} strokeWidth={1.2} />
 
           {/* 成交量窗格 */}
           {showVolume ? (
             <g>
-              <line x1={0} x2={plotW} y1={volTop + volH} y2={volTop + volH} stroke={C.grid} strokeWidth={1} />
-              <text x={0} y={volTop + 9} fontSize={9} fill={C.axis} fontFamily={MONO} stroke="#FFFFFF" strokeWidth={2.5} paintOrder="stroke">
+              <line x1={0} x2={plotW} y1={volTop + volH} y2={volTop + volH} style={{ stroke: C.grid }} strokeWidth={1} />
+              <text x={0} y={volTop + 9} fontSize={9} style={{ fill: C.axis, stroke: C.surface }} fontFamily={MONO} strokeWidth={2.5} paintOrder="stroke">
                 成交量（手）
               </text>
               {view.map((bar, index) => {
@@ -365,7 +372,7 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
                     y={volTop + volH - h}
                     width={bodyW}
                     height={Math.max(1, h)}
-                    fill={up ? C.up : C.down}
+                    style={{ fill: up ? C.up : C.down }}
                     opacity={0.55}
                   />
                 )
@@ -376,8 +383,8 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
           {/* MACD 窗格 */}
           {hasMacd ? (
             <g>
-              <line x1={0} x2={plotW} y1={macdMid} y2={macdMid} stroke={C.grid} strokeWidth={1} />
-              <text x={0} y={macdTop - 3} fontSize={9} fill={C.axis} fontFamily={MONO} stroke="#FFFFFF" strokeWidth={2.5} paintOrder="stroke">
+              <line x1={0} x2={plotW} y1={macdMid} y2={macdMid} style={{ stroke: C.grid }} strokeWidth={1} />
+              <text x={0} y={macdTop - 3} fontSize={9} style={{ fill: C.axis, stroke: C.surface }} fontFamily={MONO} strokeWidth={2.5} paintOrder="stroke">
                 MACD(12,26,9) DIF {isNum(last.DIF) ? (last.DIF as number).toFixed(2) : '—'} DEA{' '}
                 {isNum(last.DEA) ? (last.DEA as number).toFixed(2) : '—'}
               </text>
@@ -392,13 +399,13 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
                     y={top}
                     width={Math.max(1.5, bodyW - 2)}
                     height={Math.max(1, Math.abs(macdY(value) - zero))}
-                    fill={value >= 0 ? C.up : C.down}
+                    style={{ fill: value >= 0 ? C.up : C.down }}
                     opacity={0.7}
                   />
                 )
               })}
-              <polyline points={maLine('DIF')} fill="none" stroke={C.line} strokeWidth={1.2} />
-              <polyline points={maLine('DEA')} fill="none" stroke={C.ma5} strokeWidth={1.2} />
+              <polyline points={maLine('DIF')} fill="none" style={{ stroke: C.line }} strokeWidth={1.2} />
+              <polyline points={maLine('DEA')} fill="none" style={{ stroke: C.ma5 }} strokeWidth={1.2} />
             </g>
           ) : null}
 
@@ -409,7 +416,7 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
               x={Math.min(plotW, Math.max(0, index * step + step / 2))}
               y={height - 5}
               fontSize={10}
-              fill={C.axis}
+              style={{ fill: C.axis }}
               fontFamily={MONO}
               textAnchor={index === 0 ? 'start' : index === view.length - 1 ? 'end' : 'middle'}
             >
@@ -600,7 +607,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
     const raw = high ? anchor - gap : anchor + gap
     const cy = Math.min(mainBottom - 11, Math.max(mainTop + 11, raw))
     const stroke = high ? C.down : C.up
-    const fill = high ? '#ECFDF6' : '#FEF2F2'
+    const fill = high ? C.downSoft : C.upSoft
     return (
       <g key={`td-${high ? 'h' : 'l'}-${index}`}>
         {/* 虚线把气泡吊到价格点上，气泡本身不压线 */}
@@ -609,14 +616,14 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
           x2={cx}
           y1={high ? cy + 8 : cy - 8}
           y2={high ? anchor - 2 : anchor + 2}
-          stroke={stroke}
+          style={{ stroke: stroke }}
           strokeWidth={1}
           strokeDasharray="2 2"
           opacity={0.8}
         />
-        <circle cx={cx} cy={anchor} r={1.8} fill={stroke} />
-        <rect x={cx - 9} y={cy - 8} width={18} height={16} rx={3} fill={fill} stroke={stroke} strokeWidth={1} />
-        <text x={cx} y={cy + 3.8} fontSize={10} fill={stroke} fontFamily={MONO} textAnchor="middle">
+        <circle cx={cx} cy={anchor} r={1.8} style={{ fill: stroke }} />
+        <rect x={cx - 9} y={cy - 8} width={18} height={16} rx={3} style={{ fill: fill, stroke: stroke }} strokeWidth={1} />
+        <text x={cx} y={cy + 3.8} fontSize={10} style={{ fill: stroke }} fontFamily={MONO} textAnchor="middle">
           9
         </text>
       </g>
@@ -643,15 +650,15 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
           <svg width={width} height={totalH} role="img" aria-label="分时图（含三个副图）">
             {/* 顶部图例：与日线图 MA 图例同一位置与字号 */}
             <g fontFamily={MONO} fontSize={10}>
-              <rect x={0} y={4} width={10} height={2} fill={C.vwap} />
-              <text x={14} y={9} fill={C.vwap}>
+              <rect x={0} y={4} width={10} height={2} style={{ fill: C.vwap }} />
+              <text x={14} y={9} style={{ fill: C.vwap }}>
                 均价 {fmtPrice(vwap[vwap.length - 1] ?? base)}
               </text>
-              <rect x={104} y={4} width={10} height={2} fill={lineColor} />
-              <text x={118} y={9} fill={lineColor}>
+              <rect x={104} y={4} width={10} height={2} style={{ fill: lineColor }} />
+              <text x={118} y={9} style={{ fill: lineColor }}>
                 最新 {fmtPrice(lastRow?.价格 ?? base)} {multi ? `5日 ${fmtAxisPct(lastPct)}` : fmtAxisPct(lastPct)}
               </text>
-              <text x={286} y={9} fill={C.axis}>
+              <text x={286} y={9} style={{ fill: C.axis }}>
                 {multi ? `区间 ${fmtPrice(prices[0])} → ${fmtPrice(prices[prices.length - 1])}` : `昨收 ${fmtPrice(base)}`}
               </text>
             </g>
@@ -664,27 +671,27 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                   x2={leftW + plotW}
                   y1={y(row.value)}
                   y2={y(row.value)}
-                  stroke={row.dashed ? '#CBD3E1' : C.grid}
+                  style={{ stroke: row.dashed ? C.hairlineStrong : C.grid }}
                   strokeWidth={1}
                   strokeDasharray={row.dashed ? '3 3' : undefined}
                 />
-                <text x={leftW - 8} y={y(row.value) + 3.5} fontSize={10} fill={row.dashed ? C.axis : lineColor} fontFamily={MONO} textAnchor="end">
+                <text x={leftW - 8} y={y(row.value) + 3.5} fontSize={10} style={{ fill: row.dashed ? C.axis : lineColor }} fontFamily={MONO} textAnchor="end">
                   {fmtPrice(row.value)}
                 </text>
                 {row.pct === null ? null : (
-                  <text x={leftW + plotW + 8} y={y(row.value) + 3.5} fontSize={10} fill={row.dashed ? C.axis : lineColor} fontFamily={MONO}>
+                  <text x={leftW + plotW + 8} y={y(row.value) + 3.5} fontSize={10} style={{ fill: row.dashed ? C.axis : lineColor }} fontFamily={MONO}>
                     {row.dashed ? '0.00%' : fmtAxisPct(row.pct)}
                   </text>
                 )}
               </g>
             ))}
 
-            <polyline points={points} fill="none" stroke={lineColor} strokeWidth={1.4} />
-            <polyline points={vwapPoints} fill="none" stroke={C.vwap} strokeWidth={1.1} opacity={0.9} />
+            <polyline points={points} fill="none" style={{ stroke: lineColor }} strokeWidth={1.4} />
+            <polyline points={vwapPoints} fill="none" style={{ stroke: C.vwap }} strokeWidth={1.1} opacity={0.9} />
 
             {multi
               ? dayStarts.slice(1).map((index) => (
-                  <line key={`sep-${index}`} x1={x(index)} x2={x(index)} y1={mainTop} y2={mainBottom} stroke={C.grid} strokeWidth={1} />
+                  <line key={`sep-${index}`} x1={x(index)} x2={x(index)} y1={mainTop} y2={mainBottom} style={{ stroke: C.grid }} strokeWidth={1} />
                 ))
               : null}
 
@@ -700,7 +707,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
               const drawBottom = paneBottom
               return (
                 <g key={`sub-${paneIndex}`}>
-                  <line x1={leftW} x2={leftW + plotW} y1={paneY} y2={paneY} stroke={C.grid} strokeWidth={1} />
+                  <line x1={leftW} x2={leftW + plotW} y1={paneY} y2={paneY} style={{ stroke: C.grid }} strokeWidth={1} />
 
                   {kind === 'MACDFS' ? (
                     (() => {
@@ -709,10 +716,10 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                       const sy = (value: number) => mid - (value / refAbs) * ((drawBottom - drawTop) / 2 - 2)
                       return (
                         <g>
-                          <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} fill={C.axis} fontFamily={MONO}>
+                          <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
                             MACDFS(12,26,9) MACDFS:{macd[macd.length - 1]?.toFixed(3) ?? '--'} DIFF:{dif[dif.length - 1]?.toFixed(3) ?? '--'} DEA:{dea[dea.length - 1]?.toFixed(3) ?? '--'}
                           </text>
-                          <line x1={leftW} x2={leftW + plotW} y1={mid} y2={mid} stroke={C.grid} strokeWidth={1} strokeDasharray="2 2" />
+                          <line x1={leftW} x2={leftW + plotW} y1={mid} y2={mid} style={{ stroke: C.grid }} strokeWidth={1} strokeDasharray="2 2" />
                           {macd.map((value, index) => (
                             <rect
                               key={`macd-${index}`}
@@ -720,12 +727,12 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                               y={Math.min(mid, sy(value))}
                               width={Math.max(1, step * 0.6)}
                               height={Math.max(0.6, Math.abs(sy(value) - mid))}
-                              fill={value >= 0 ? C.up : C.down}
+                              style={{ fill: value >= 0 ? C.up : C.down }}
                               opacity={0.6}
                             />
                           ))}
-                          <polyline points={dif.map((value, index) => `${x(index)},${sy(value)}`).join(' ')} fill="none" stroke={C.line} strokeWidth={1} />
-                          <polyline points={dea.map((value, index) => `${x(index)},${sy(value)}`).join(' ')} fill="none" stroke={C.ma5} strokeWidth={1} />
+                          <polyline points={dif.map((value, index) => `${x(index)},${sy(value)}`).join(' ')} fill="none" style={{ stroke: C.line }} strokeWidth={1} />
+                          <polyline points={dea.map((value, index) => `${x(index)},${sy(value)}`).join(' ')} fill="none" style={{ stroke: C.ma5 }} strokeWidth={1} />
                         </g>
                       )
                     })()
@@ -739,17 +746,17 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                         const sy = (value: number) => mid - (value / maxAbs) * ((drawBottom - drawTop) / 2 - 2)
                         return (
                           <g>
-                            <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} fill={C.axis} fontFamily={MONO}>
+                            <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
                               大单净量（元） 最新:{fmtWan(netValues[netValues.length - 1])}
                             </text>
-                            <line x1={leftW} x2={leftW + plotW} y1={mid} y2={mid} stroke={C.grid} strokeWidth={1} strokeDasharray="2 2" />
+                            <line x1={leftW} x2={leftW + plotW} y1={mid} y2={mid} style={{ stroke: C.grid }} strokeWidth={1} strokeDasharray="2 2" />
                             <polyline
                               points={netSeries
                                 .map((value, index) => (value === null ? null : `${x(index)},${sy(value)}`))
                                 .filter(Boolean)
                                 .join(' ')}
                               fill="none"
-                              stroke={C.up}
+                              style={{ stroke: C.up }}
                               strokeWidth={1.1}
                             />
                           </g>
@@ -757,10 +764,10 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                       })()
                     ) : (
                       <g>
-                        <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} fill={C.axis} fontFamily={MONO}>
+                        <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
                           大单净量（元） 净量:--
                         </text>
-                        <text x={leftW + plotW / 2} y={paneY + subH / 2 + 8} fontSize={10} fill={C.axis} fontFamily={MONO} textAnchor="middle">
+                        <text x={leftW + plotW / 2} y={paneY + subH / 2 + 8} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO} textAnchor="middle">
                           资金流数据不可用（逐笔接口未返回）
                         </text>
                       </g>
@@ -769,7 +776,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
 
                   {kind === '分时量' ? (
                     <g>
-                      <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} fill={C.axis} fontFamily={MONO}>
+                      <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
                         分时量 量:{fmtWan(lastRow && isNum(lastRow.累计量) ? (lastRow.累计量 as number) : null)}手 现手:
                         {lastRow && isNum(lastRow.成交量) ? Math.round(lastRow.成交量 as number) : '--'}手 额:
                         {fmtWan(lastRow && isNum(lastRow.成交量) ? lastRow.价格 * (lastRow.成交量 as number) * 100 : null)}元
@@ -785,7 +792,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                             y={drawBottom - barH}
                             width={Math.max(1, step * 0.6)}
                             height={Math.max(0.5, barH)}
-                            fill={row.价格 >= previous ? C.up : C.down}
+                            style={{ fill: row.价格 >= previous ? C.up : C.down }}
                             opacity={0.55}
                           />
                         )
@@ -804,7 +811,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                     x={x(index)}
                     y={totalH - 5}
                     fontSize={10}
-                    fill={C.axis}
+                    style={{ fill: C.axis }}
                     fontFamily={MONO}
                     textAnchor={index === 0 ? 'start' : 'middle'}
                   >
@@ -812,7 +819,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                   </text>
                 ))
               : timeTicks.map((label) => (
-                  <text key={label} x={x(tickIndex(label))} y={totalH - 5} fontSize={10} fill={C.axis} fontFamily={MONO} textAnchor="middle">
+                  <text key={label} x={x(tickIndex(label))} y={totalH - 5} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO} textAnchor="middle">
                     {label}
                   </text>
                 ))}
@@ -891,27 +898,27 @@ export function EquityChart({ points, height = 220 }: EquityChartProps) {
         <svg width={width} height={height} role="img" aria-label="权益曲线">
           <defs>
             <linearGradient id="equityArea" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stopColor={C.area} />
+              <stop offset="0%" style={{ stopColor: C.area }} />
               <stop offset="100%" stopColor="transparent" />
             </linearGradient>
           </defs>
           {ticks.map((value, index) => (
             <g key={`t-${index}`}>
-              <line x1={0} x2={plotW} y1={y(value)} y2={y(value)} stroke={C.grid} strokeWidth={1} />
-              <text x={plotW + 6} y={y(value) + 3} fontSize={10} fill={C.axis} fontFamily={MONO}>
+              <line x1={0} x2={plotW} y1={y(value)} y2={y(value)} style={{ stroke: C.grid }} strokeWidth={1} />
+              <text x={plotW + 6} y={y(value) + 3} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO}>
                 ¥{money(value)}
               </text>
             </g>
           ))}
           <polygon points={area} fill="url(#equityArea)" />
-          <polyline points={poly} fill="none" stroke={C.line} strokeWidth={1.4} />
+          <polyline points={poly} fill="none" style={{ stroke: C.line }} strokeWidth={1.4} />
           {dateIndex.map((index, position) => (
             <text
               key={`d-${index}`}
               x={Math.min(plotW, index * step)}
               y={height - 4}
               fontSize={10}
-              fill={C.axis}
+              style={{ fill: C.axis }}
               fontFamily={MONO}
               textAnchor={position === 0 ? 'start' : position === dateIndex.length - 1 ? 'end' : 'middle'}
             >
@@ -944,17 +951,17 @@ export function Sparkline({ values, width = 96, height = 28, tone = 'flat', base
   const span = max - min || 1
   const step = width / (values.length - 1)
   const points = values.map((value, index) => `${index * step},${height - ((value - min) / span) * (height - 4) - 2}`).join(' ')
-  const color = tone === 'up' ? C.up : tone === 'down' ? C.down : '#99A4C7'
+  const color = tone === 'up' ? C.up : tone === 'down' ? C.down : C.muted
   const baseY = isNum(baseline) ? height - (((baseline as number) - min) / span) * (height - 4) - 2 : null
   const lastY = points.slice(points.lastIndexOf(' ') + 1).split(',')[1]
 
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
       {baseY !== null ? (
-        <line x1={0} x2={width} y1={baseY} y2={baseY} stroke="#CBD3E1" strokeWidth={0.75} strokeDasharray="2 2" />
+        <line x1={0} x2={width} y1={baseY} y2={baseY} style={{ stroke: C.hairlineStrong }} strokeWidth={0.75} strokeDasharray="2 2" />
       ) : null}
-      <polyline points={points} fill="none" stroke={color} strokeWidth={1.2} />
-      <circle cx={width} cy={Number(lastY)} r={1.6} fill={color} />
+      <polyline points={points} fill="none" style={{ stroke: color }} strokeWidth={1.2} />
+      <circle cx={width} cy={Number(lastY)} r={1.6} style={{ fill: color }} />
     </svg>
   )
 }
@@ -985,9 +992,9 @@ export function DayRangeBar({ open, high, low, price, prevClose }: DayRangeBarPr
 
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      <line x1={2} x2={width - 2} y1={height / 2} y2={height / 2} stroke="#E1E6F0" strokeWidth={3} strokeLinecap="round" />
-      {isNum(open) ? <line x1={x(open as number)} x2={x(open as number)} y1={3} y2={7} stroke="#99A4C7" strokeWidth={1} /> : null}
-      <circle cx={x(price as number)} cy={height / 2} r={2.6} fill={color} />
+      <line x1={2} x2={width - 2} y1={height / 2} y2={height / 2} style={{ stroke: C.hairline }} strokeWidth={3} strokeLinecap="round" />
+      {isNum(open) ? <line x1={x(open as number)} x2={x(open as number)} y1={3} y2={7} style={{ stroke: C.muted }} strokeWidth={1} /> : null}
+      <circle cx={x(price as number)} cy={height / 2} r={2.6} style={{ fill: color }} />
     </svg>
   )
 }

@@ -32,12 +32,16 @@ export interface Breadth {
 export interface IndexRow {
   name: string
   group: string
+  /** 腾讯 / 新浪代码，如 sh000001；指数卡 sparkline 用它取走势。 */
+  code: string
   price: Nullable<number>
   change: Nullable<number>
   pct: Nullable<number>
   high: Nullable<number>
   low: Nullable<number>
   prev: Nullable<number>
+  /** 成交额（元）；港美股等上游不提供时为 null。 */
+  amount: Nullable<number>
   source: string
   asof: string
 }
@@ -67,9 +71,13 @@ export interface BoardsResponse {
 export interface CommodityRow {
   name: string
   group: string
+  /** 新浪代码，如 nf_AU0 / hf_GC；期货卡 sparkline 用它取走势。 */
+  code: string
   price: Nullable<number>
   change: Nullable<number>
   pct: Nullable<number>
+  /** 昨收 / 昨结，sparkline 的基准线。 */
+  prev: Nullable<number>
   source: string
   asof: string
 }

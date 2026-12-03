@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -44,6 +45,7 @@ INDEX_GROUPS: Dict[str, List[Tuple[str, str]]] = {
         ("sh000300", "沪深300"),
         ("sz399006", "创业板指"),
         ("sh000688", "科创50"),
+        ("sh000852", "中证1000"),
         ("sh000905", "中证500"),
     ],
     "港股": [
@@ -185,10 +187,12 @@ def _num(fields: Sequence[str], index: int) -> Optional[float]:
 def _row(name: str, group: str, price: Optional[float], change: Optional[float],
          pct: Optional[float], source: str, asof: str,
          high: Optional[float] = None, low: Optional[float] = None,
-         prev: Optional[float] = None) -> Dict[str, Any]:
+         prev: Optional[float] = None, code: str = "",
+         amount: Optional[float] = None) -> Dict[str, Any]:
     return {
         "name": name, "group": group, "price": price, "change": change,
         "pct": pct, "high": high, "low": low, "prev": prev,
+        "code": code, "amount": amount,
         "source": source, "asof": asof,
     }
 
@@ -225,19 +229,53 @@ def load_indices() -> List[Dict[str, Any]]:
                 rows.append(_row(
                     name, group,
                     _num(fields, 1), _num(fields, 2), _num(fields, 3),
-                    "新浪", asof,
+                    "新浪", asof, code=code,
                 ))
                 continue
             fields = quotes.get(code)
             if not fields:
                 rows.append(_row(name, group, None, None, None, "腾讯", asof))
                 continue
+            # 字段 37 = 成交额（万元），换算成元；港美股该字段常为空，保持 None。
+            amount_wan = _num(fields, 37)
             rows.append(_row(
                 name, group,
                 _num(fields, 3), _num(fields, 31), _num(fields, 32),
-                "腾讯", asof,
+                "腾讯", asof, code=code,
+                amount=None if not amount_wan else amount_wan * 10_000,
             ))
     return rows
+
+
+# ---------------------------------------------------------------------------
+# 指数迷你走势（大盘页指数卡 sparkline）
+# ---------------------------------------------------------------------------
+#: 指数卡 sparkline 取最近 N 个交易日收盘价；走势只是装饰，TTL 给长一点。
+INDEX_TREND_DAYS = 20
+INDEX_TREND_TTL_SECONDS = 300
+
+
+@st.cache_data(ttl=INDEX_TREND_TTL_SECONDS, show_spinner=False)
+def load_index_trend(code: str, days: int = INDEX_TREND_DAYS) -> List[float]:
+    """指数最近 ``days`` 个交易日的收盘价序列（腾讯日线）。
+
+    失败返回空列表：指数卡缺 sparkline 不影响点位、涨跌与成交额展示。
+    """
+    def _call() -> List[float]:
+        resp = requests.get(
+            "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+            params={"param": f"{code},day,,,{days},qfq"},
+            timeout=8,
+            headers=_HEADERS,
+        )
+        node = (resp.json().get("data") or {}).get(code) or {}
+        rows = node.get("qfqday") or node.get("day") or []
+        return [float(r[2]) for r in rows if len(r) > 2 and r[2]]
+
+    try:
+        return _call_with_retries(_call, attempts=2) or []
+    except Exception:  # noqa: BLE001 - 网络失败降级为空走势
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -271,9 +309,57 @@ def load_commodities() -> List[Dict[str, Any]]:
             change = None if price is None or prev is None else price - prev
             rows.append(_row(
                 name, group, price, change, _pct(price, prev), "新浪", asof,
-                high=high, low=low, prev=prev,
+                high=high, low=low, prev=prev, code=code,
             ))
     return rows
+
+
+#: 商品期货日线走势：新浪只提供整段历史，取回后裁到最近 N 根；缓存 1 小时。
+COMMODITY_TREND_DAYS = 20
+COMMODITY_TREND_TTL_SECONDS = 3600
+_SINA_DOMESTIC_KLINE = (
+    "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_A=/"
+    "InnerFuturesNewService.getDailyKLine?symbol={symbol}"
+)
+_SINA_GLOBAL_KLINE = (
+    "https://stock2.finance.sina.com.cn/futures/api/jsonp.php/var%20_A=/"
+    "GlobalFuturesService.getGlobalFuturesDailyKLine?symbol={symbol}"
+)
+
+
+@st.cache_data(ttl=COMMODITY_TREND_TTL_SECONDS, show_spinner=False)
+def load_commodity_trend(code: str, days: int = COMMODITY_TREND_DAYS) -> List[float]:
+    """商品期货最近 ``days`` 个交易日收盘价（新浪日线）。
+
+    ``nf_*``（国内主力连续）走 InnerFutures，``hf_*``（外盘）走 GlobalFutures；
+    失败返回空列表 —— 缺走势不影响表格其余列。
+    """
+    if "_" not in code:
+        return []
+    kind, symbol = code.split("_", 1)
+    url = (_SINA_DOMESTIC_KLINE if kind == "nf" else _SINA_GLOBAL_KLINE).format(symbol=symbol)
+
+    def _call() -> List[float]:
+        text = _get_text(url, referer="https://finance.sina.com.cn/")
+        start, end = text.find("("), text.rfind(")")
+        if start < 0 or end <= start:
+            return []
+        payload = json.loads(text[start + 1:end])
+        closes: List[float] = []
+        for row in payload[-days:]:
+            raw = row.get("c") or row.get("close")
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                continue
+            if value:
+                closes.append(value)
+        return closes
+
+    try:
+        return _call_with_retries(_call, attempts=2) or []
+    except Exception:  # noqa: BLE001 - 网络失败降级为空走势
+        return []
 
 
 # ---------------------------------------------------------------------------

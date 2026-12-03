@@ -2,11 +2,70 @@
 import { api } from '@/lib/api'
 import { useAsync } from '@/hooks/useAsync'
 import { Card, CardHeader, Chip, LoadingRows, Notice, Skeleton } from '@/components/ui'
-import { classNames, fmtNum, fmtPct, toneOf } from '@/lib/format'
-import type { Breadth } from '@/types/api'
+import { Sparkline } from '@/components/charts'
+import { classNames, fmtAmount, fmtNum, fmtPct, toneOf } from '@/lib/format'
+import type { Breadth, IndexRow } from '@/types/api'
 
 export interface IndexTabProps {
   readonly nonce: number
+}
+
+/**
+ * 指数卡（R1）：点位 + 涨跌幅 + 涨跌额 + 成交额 + 迷你 sparkline + 方向色条。
+ * 走势单独走 /market/index-trend，避免拖慢 overview 的首屏。
+ */
+function IndexCards({ rows, nonce }: { readonly rows: IndexRow[]; readonly nonce: number }) {
+  const codes = rows.map((row) => row.code).filter(Boolean)
+  const trendKey = codes.join(',')
+  const trend = useAsync(
+    () => api.indexTrend(codes),
+    [trendKey, nonce],
+    { enabled: Boolean(trendKey) },
+  )
+  const trends = trend.data?.trends ?? {}
+
+  return (
+    <section className="grid grid-cols-6 gap-4">
+      {rows.map((row) => {
+        const tone = toneOf(row.pct)
+        return (
+          <div
+            key={row.code || row.name}
+            className={classNames(
+              'relative h-[120px] rounded-card border p-4 flex flex-col justify-between overflow-hidden',
+              tone === 'up' ? 'bg-up-soft border-up-line' : tone === 'down' ? 'bg-down-soft border-down-line' : 'bg-card border-hairline',
+            )}
+          >
+            {tone !== 'flat' ? <span className={classNames('absolute left-0 top-0 bottom-0 w-[3px]', tone === 'up' ? 'bg-up' : 'bg-down')} /> : null}
+            <div className="flex items-center justify-between">
+              <span className="text-label text-ink-2 truncate">{row.name}</span>
+              <span className="text-micro text-ink-3">{row.group}</span>
+            </div>
+            <div className="flex items-end justify-between gap-2">
+              <div className="min-w-0">
+                <div className={classNames('text-kpi tnum leading-none nowrap', tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : 'text-ink')}>
+                  {fmtNum(row.price)}
+                </div>
+                <div className={classNames('text-label tnum mt-1 leading-none nowrap', tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : 'text-ink-2')}>
+                  {fmtPct(row.pct)} · {fmtNum(row.change)}
+                </div>
+                <div className="text-micro text-ink-3 tnum mt-1 leading-none nowrap">
+                  成交额 {fmtAmount(row.amount ?? null)}
+                </div>
+              </div>
+              <Sparkline
+                values={trends[row.code] ?? []}
+                width={56}
+                height={30}
+                tone={tone}
+                baseline={row.prev ?? null}
+              />
+            </div>
+          </div>
+        )
+      })}
+    </section>
+  )
 }
 
 function BreadthBar({ breadth, label }: { readonly breadth: Breadth; readonly label: string }) {
@@ -36,9 +95,9 @@ export default function IndexTab({ nonce }: IndexTabProps) {
   if (overview.loading && !overview.data) {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-5 gap-4">
-          {Array.from({ length: 5 }).map((_, index) => (
-            <Skeleton key={index} className="h-[96px]" />
+        <div className="grid grid-cols-6 gap-4">
+          {Array.from({ length: 6 }).map((_, index) => (
+            <Skeleton key={index} className="h-[120px]" />
           ))}
         </div>
         <LoadingRows rows={4} />
@@ -53,34 +112,7 @@ export default function IndexTab({ nonce }: IndexTabProps) {
 
   return (
     <div className="space-y-5">
-      <section className="grid grid-cols-5 gap-4">
-        {indices.slice(0, 5).map((row) => {
-          const tone = toneOf(row.pct)
-          return (
-            <div
-              key={row.name}
-              className={classNames(
-                'relative h-[96px] rounded-card border p-4 flex flex-col justify-between overflow-hidden',
-                tone === 'up' ? 'bg-up-soft border-up-line' : tone === 'down' ? 'bg-down-soft border-down-line' : 'bg-card border-hairline',
-              )}
-            >
-              {tone !== 'flat' ? <span className={classNames('absolute left-0 top-0 bottom-0 w-[3px]', tone === 'up' ? 'bg-up' : 'bg-down')} /> : null}
-              <div className="flex items-center justify-between">
-                <span className="text-label text-ink-2 truncate">{row.name}</span>
-                <span className="text-micro text-ink-3">{row.group}</span>
-              </div>
-              <div>
-                <div className={classNames('text-kpi tnum leading-none nowrap', tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : 'text-ink')}>
-                  {fmtNum(row.price)}
-                </div>
-                <div className={classNames('text-label tnum mt-1.5 leading-none nowrap', tone === 'up' ? 'text-up' : tone === 'down' ? 'text-down' : 'text-ink-2')}>
-                  {fmtPct(row.pct)} · {fmtNum(row.change)}
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </section>
+      <IndexCards rows={indices.slice(0, 6)} nonce={nonce} />
 
       <Card>
         <CardHeader title="市场广度" subtitle={`A股指数 ${data.indices_breadth.count} 个 · 行业板块 ${data.boards_breadth.count} 个`} />

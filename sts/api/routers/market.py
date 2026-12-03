@@ -91,6 +91,46 @@ def overview() -> dict[str, Any]:
     })
 
 
+@router.get("/market/index-trend")
+def index_trend(
+    codes: str = Query(..., description="逗号分隔的指数代码，如 sh000001,sz399001"),
+    days: int = Query(20, ge=5, le=60),
+) -> dict[str, Any]:
+    """指数卡迷你走势（S2 R1）：每个代码返回最近 ``days`` 个交易日收盘价。"""
+    from sts.data.global_market import load_index_trend
+
+    wanted = [code.strip() for code in codes.split(",") if code.strip()][:24]
+    trends = {
+        code: cached(
+            f"index-trend:{code}:{days}",
+            HISTORY_TTL,
+            lambda target=code: load_index_trend(target, days),
+        ) or []
+        for code in wanted
+    }
+    return clean({"trends": trends, "days": days, "source": "腾讯"})
+
+
+@router.get("/market/commodity-trend")
+def commodity_trend(
+    codes: str = Query(..., description="逗号分隔的商品代码，如 nf_AU0,hf_GC"),
+    days: int = Query(20, ge=5, le=60),
+) -> dict[str, Any]:
+    """期货卡迷你走势（S2 R5）：每个代码返回最近 ``days`` 个交易日收盘价。"""
+    from sts.data.global_market import load_commodity_trend
+
+    wanted = [code.strip() for code in codes.split(",") if code.strip()][:24]
+    trends = {
+        code: cached(
+            f"commodity-trend:{code}:{days}",
+            HISTORY_TTL,
+            lambda target=code: load_commodity_trend(target, days),
+        ) or []
+        for code in wanted
+    }
+    return clean({"trends": trends, "days": days, "source": "新浪"})
+
+
 # ---------------------------------------------------------------------------
 # 单股
 # ---------------------------------------------------------------------------
