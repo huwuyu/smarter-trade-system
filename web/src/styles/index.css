@@ -1,0 +1,96 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* 数字一律等宽，保证列对齐（DESIGN.md：所有数字等宽、右对齐） */
+  .tnum {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum';
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply bg-hairline-strong rounded-full;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    @apply bg-ink-3;
+  }
+
+  /* 焦点环用交互色，键盘可达 */
+  :focus-visible {
+    outline: 2px solid theme('colors.primary');
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* 卡片：白底 + 1px 发丝线 + 12px 圆角，无投影（DESIGN.md Elevation） */
+  .card {
+    @apply bg-card border border-hairline rounded-card;
+  }
+
+  /* 表头/数字不换行：窄屏 1280 下也不许折成两行 */
+  .nowrap {
+    white-space: nowrap;
+  }
+
+  /* 骨架：透明度呼吸，不用扫光 */
+  .skeleton {
+    @apply bg-sunken rounded;
+    animation: breathe 1200ms ease-in-out infinite;
+  }
+
+  @keyframes breathe {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.55;
+    }
+  }
+
+  /* 数据刷新时闪一次软色底（DESIGN.md Motion） */
+  .flash-up {
+    animation: flashUp 600ms ease-out;
+  }
+  .flash-down {
+    animation: flashDown 600ms ease-out;
+  }
+
+  @keyframes flashUp {
+    from {
+      background-color: theme('colors.up-soft');
+    }
+    to {
+      background-color: transparent;
+    }
+  }
+  @keyframes flashDown {
+    from {
+      background-color: theme('colors.down-soft');
+    }
+    to {
+      background-color: transparent;
+    }
+  }
+}

@@ -69,7 +69,7 @@ except Exception as exc:  # noqa: BLE001
     AKSHARE_AVAILABLE = False
     AKSHARE_IMPORT_ERROR = str(exc)
 
-from sts.core.common import _human_error
+from sts.core.common import _human_error, _safe_float
 from sts.core.constants import PORTFOLIO_DIR
 from sts.data.portfolio_store import _clean_stock_code, load_portfolio
 from sts.monitor.loop import _start_monitor, _stop_monitor
@@ -302,8 +302,17 @@ def _render_scope_settings(scope: Dict[str, Any], cfg: Dict[str, Any]) -> None:
     custom = ""
     if watch_mode.startswith("全市场精选"):
         holdings, _ = load_portfolio()
-        codes = [_clean_stock_code(c) for c in holdings[holdings["资产类型"].astype(str) != "场外基金"]["代码"].tolist() if _clean_stock_code(c)]
-        st.caption(f"股票/ETF 持仓 {len(codes)} 只继续提醒；另扫描全市场（沪深，不含科创）推送精选")
+        stocks = holdings[holdings["资产类型"].astype(str) != "场外基金"]
+        held, watching = [], []
+        for _, row in stocks.iterrows():
+            code = _clean_stock_code(row.get("代码"))
+            if not code:
+                continue
+            (held if (_safe_float(row.get("持仓数量")) or 0) > 0 else watching).append(code)
+        st.caption(
+            f"持仓 {len(held)} 只 + 自选 {len(watching)} 只继续提醒；"
+            "另扫描全市场（沪深，不含科创）推送精选，选股自动排除这些代码"
+        )
     elif watch_mode == "我的持仓":
         holdings, _ = load_portfolio()
         codes = [_clean_stock_code(c) for c in holdings[holdings["资产类型"].astype(str) != "场外基金"]["代码"].tolist() if _clean_stock_code(c)]
@@ -321,7 +330,7 @@ def _render_scope_settings(scope: Dict[str, Any], cfg: Dict[str, Any]) -> None:
         entry_vr = st.number_input("量比门槛", min_value=1.0, max_value=3.0, step=0.1, value=float(scope.get("entry_vr", 1.5)), key="monitor_scope_vr")
         entry_atr = st.number_input("动态阈值倍数（×近5日振幅）", min_value=0.8, max_value=3.0, step=0.1, value=float(scope.get("entry_atr_mult", 1.2)), key="monitor_scope_atr")
         c1, c2 = st.columns(2)
-        l1 = c1.number_input("一级预警上限 %", min_value=2.0, max_value=6.0, step=0.1, value=float(scope.get("entry_l1_max", 3.8)), key="monitor_scope_l1")
+        l1 = c1.number_input("一级预警上限 %", min_value=3.0, max_value=6.0, step=0.1, value=max(3.0, float(scope.get("entry_l1_max", 3.8))), key="monitor_scope_l1")
         l2 = c2.number_input("二级过热阈值 %", min_value=4.0, max_value=10.0, step=0.1, value=float(scope.get("entry_l2_chg", 6.0)), key="monitor_scope_l2")
         c3, c4 = st.columns(2)
         ma5_min = c3.number_input("MA5偏离下限 %", min_value=-5.0, max_value=0.0, step=0.1, value=float(scope.get("entry_ma5_dev_min", -1.0)), key="monitor_scope_ma5_min")
@@ -329,6 +338,25 @@ def _render_scope_settings(scope: Dict[str, Any], cfg: Dict[str, Any]) -> None:
         c5, c6 = st.columns(2)
         p5_min = c5.number_input("5日位置下限 %", min_value=0.0, max_value=50.0, step=1.0, value=float(scope.get("entry_pos5_min", 20.0)), key="monitor_scope_p5_min")
         p5_max = c6.number_input("5日位置上限 %", min_value=30.0, max_value=90.0, step=1.0, value=float(scope.get("entry_pos5_max", 45.0)), key="monitor_scope_p5_max")
+    scan_overheat = float(scope.get("scan_overheat_pct", 6.0) or 6.0)
+    scan_per_run = int(scope.get("scan_push_per_run", 3) or 3)
+    scan_daily = int(scope.get("scan_push_daily", 12) or 12)
+    if watch_mode.startswith("全市场精选"):
+        with st.expander("全市场精选参数（高级，默认即可）", expanded=False):
+            s1, s2, s3 = st.columns(3)
+            scan_overheat = s1.number_input(
+                "过热阈值 %（涨超即不追）", min_value=4.0, max_value=10.0, step=0.5,
+                value=max(4.0, scan_overheat), key="monitor_scope_scan_overheat",
+            )
+            scan_per_run = s2.number_input(
+                "每轮最多推几只", min_value=1, max_value=5, step=1,
+                value=max(1, min(5, scan_per_run)), key="monitor_scope_scan_per_run",
+            )
+            scan_daily = s3.number_input(
+                "每日最多推几只", min_value=1, max_value=30, step=1,
+                value=max(1, min(30, scan_daily)), key="monitor_scope_scan_daily",
+            )
+            st.caption("只在盘中扫描；持仓/自选代码不占用精选名额，被拦截的候选也不消耗冷却时间。")
     if st.button("保存监控范围", key="monitor_save_scope"):
         cfg["scope"] = {
             **DEFAULT_SCOPE,
@@ -342,6 +370,8 @@ def _render_scope_settings(scope: Dict[str, Any], cfg: Dict[str, Any]) -> None:
             "entry_l1_max": float(l1), "entry_l2_chg": float(l2),
             "entry_ma5_dev_min": float(ma5_min), "entry_ma5_dev_max": float(ma5_max),
             "entry_pos5_min": float(p5_min), "entry_pos5_max": float(p5_max),
+            "scan_overheat_pct": float(scan_overheat),
+            "scan_push_per_run": int(scan_per_run), "scan_push_daily": int(scan_daily),
         }
         _save_monitor_config(cfg)
         st.success("监控范围已保存。")

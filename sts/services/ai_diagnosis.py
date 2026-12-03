@@ -414,22 +414,189 @@ def _step(trace: List[Dict[str, Any]], node: str, name: str, passed: bool, detai
     return bool(passed)
 
 
+def _num(value: Any) -> Optional[float]:
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out else None  # 过滤 NaN
+
+
+def _reference_plan(
+    snap: Dict[str, Any],
+    direction: str,
+    regime: str,
+    rules: DecisionRules = RULES,
+) -> Optional[Dict[str, Any]]:
+    """结构三价（入场 / 止损 / 目标 / RR）：只算价位，不判断闸门放不放行。
+
+    止损取「更近的结构位」（2×ATR 与 5 日低点取更贴近现价者，不拿 20 日低点去兜），
+    目标只取结构上真实存在、且至少 ``min_rr`` 倍风险的磁力位；没有才用 R 倍数兜底并
+    写明。返回值带 ``within_rules``，供 UI 标注「参考止损偏宽 / RR 不足」。
+    """
+    close = _num(snap.get("close")) or 0.0
+    if close <= 0 or direction not in ("long", "short"):
+        return None
+    atr_pct = _num(snap.get("atr_pct")) or 1.0
+    lo5 = _num(snap.get("low5"))
+    br = snap.get("breakout") or {}
+    ref_hi = _num(br.get("ref_high")) or 0.0
+    magnets = (snap.get("magnets") or {}).get("near") or []
+    entry = close
+
+    if direction == "long":
+        atr_stop = close * (1 - 2 * atr_pct / 100)
+        stop = max(atr_stop, (lo5 * 0.997) if lo5 else atr_stop)
+        targets = sorted([m["price"] for m in magnets if m.get("above") and m["price"] > entry])
+    else:
+        atr_stop = close * (1 + 2 * atr_pct / 100)
+        stop = min(atr_stop, (ref_hi * 1.003) if ref_hi else atr_stop)
+        targets = sorted(
+            [m["price"] for m in magnets if (not m.get("above")) and m["price"] < entry],
+            reverse=True,
+        )
+
+    risk = abs(entry - float(stop))
+    if direction == "long":
+        targets = [x for x in targets if x >= entry + rules.min_rr * risk]
+    else:
+        targets = [x for x in targets if x <= entry - rules.min_rr * risk]
+    target, basis = (targets[0], "结构目标") if targets else (None, "R倍数兜底")
+    if target is None:
+        target = entry + 2 * risk if direction == "long" else entry - 2 * risk
+
+    stop_pct = abs(entry - float(stop)) / entry * 100 if entry else 99.0
+    eq = pa.trader_equation(entry, stop, target, WIN_RATE_PRIOR.get(regime, DEFAULT_PRIOR))
+    return {
+        "direction": direction,
+        "entry": round(entry, 3),
+        "stop": round(float(stop), 3),
+        "target": round(float(target), 3),
+        "rr": eq.get("rr"),
+        "expectancy_R": eq.get("expectancy_R"),
+        "stop_pct": round(stop_pct, 2),
+        "target_basis": basis,
+        "win_rate_prior": eq.get("win_rate"),
+        "within_rules": {
+            "stop_pct_ok": stop_pct <= rules.max_stop_pct,
+            "rr_ok": (_num(eq.get("rr")) or 0) >= rules.min_rr,
+            "expectancy_ok": (_num(eq.get("expectancy_R")) or -1) >= rules.min_expectancy,
+        },
+    }
+
+
+_HOLDING_VIEW_CN = {
+    "hold": "持有观察",
+    "add": "按计划加仓",
+    "trim": "减仓观察",
+    "exit_watch": "离场复核",
+    "observe": "暂不动作",
+}
+
+
+def _position_view(
+    position: Optional[Dict[str, Any]],
+    snap: Dict[str, Any],
+    decision: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """已持仓视角：成本、浮动盈亏、结构防守位，以及确定性动作建议。
+
+    只做「事实 + 规则」的翻译，不引入新的预测；没有持仓（数量 ≤ 0）时返回 None。
+    """
+    qty = _num((position or {}).get("quantity"))
+    cost = _num((position or {}).get("cost"))
+    if not qty or qty <= 0 or not cost or cost <= 0:
+        return None
+    close = _num(snap.get("close"))
+    ref = decision.get("reference") or {}
+    stop = _num(ref.get("stop")) or _num(decision.get("stop"))
+    pnl_pct = (close / cost - 1) * 100 if close else None
+    stop_vs_cost = (stop / cost - 1) * 100 if stop else None
+    below_stop = bool(close and stop and close <= stop)
+    always_in = str(snap.get("always_in") or "")
+    breakout_failed = bool((snap.get("breakout") or {}).get("failed"))
+    action = str(decision.get("action") or "")
+
+    if below_stop:
+        view = "exit_watch"
+        advice = f"收盘已跌破结构止损 {stop}，按纪律先减仓 / 离场复核"
+    elif always_in == "short":
+        view = "exit_watch"
+        advice = "Always-In 转空，结构走弱，考虑离场"
+    elif always_in == "short_weak" or breakout_failed:
+        view = "trim"
+        advice = "价格跌破 EMA20 或突破失败，先减仓观察"
+    elif action == "buy_limit":
+        view = "add"
+        advice = f"闸门放行，可按计划加仓；结构止损 {stop}"
+    elif action in ("wait", "no_trade"):
+        view = "observe"
+        advice = "闸门未放行：不加仓，持有观察即可"
+    else:
+        view = "hold"
+        advice = f"结构尚可，持有观察；跌破 {stop} 视为转弱"
+
+    return {
+        "held": True,
+        "quantity": round(qty, 2),
+        "cost": round(cost, 3),
+        "close": round(close, 3) if close else None,
+        "pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
+        "pnl_amount": round((close - cost) * qty, 2) if close else None,
+        "stop": round(stop, 3) if stop else None,
+        "stop_vs_cost_pct": round(stop_vs_cost, 2) if stop_vs_cost is not None else None,
+        "below_stop": below_stop,
+        "view": view,
+        "view_cn": _HOLDING_VIEW_CN.get(view, view),
+        "advice": advice,
+    }
+
+
 def decide(
     diag: Dict[str, Any],
     snap: Dict[str, Any],
     validation: Optional[Dict[str, Any]] = None,
     rules: DecisionRules = RULES,
+    position: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """按 PA_Agent 的闸门顺序做确定性决策，返回带 gate_trace 的结果。"""
+    """按 PA_Agent 的闸门顺序做确定性决策，返回带 gate_trace 的结果。
+
+    ``position``（持仓数量 / 成本价）可选：给了就额外产出 ``position`` 持仓视角，
+    但闸门本身仍然只按结构判定，不因为「已经持仓」就放宽放行条件。
+    """
     trace: List[Dict[str, Any]] = []
     val = validation or validate_diagnosis(diag, snap)
     regime = diag.get("cycle_position") or snap.get("regime") or "unknown"
     direction = diag.get("direction") or "neutral"
     conf = float(val.get("effective_confidence", diag.get("confidence") or 0))
+    plan: Optional[Dict[str, Any]] = None
+
+    def plan_direction() -> Optional[str]:
+        """诊断方向中性时，退回特征层的 Always-In，保证参考三价始终有方向。"""
+        if direction in ("long", "short"):
+            return direction
+        always_in = str((snap or {}).get("always_in") or "")
+        if always_in.startswith("long"):
+            return "long"
+        if always_in.startswith("short"):
+            return "short"
+        return None
+
+    def reference() -> Optional[Dict[str, Any]]:
+        """只算一次：闸门阻断时也要给出「若触发」的参考三价。"""
+        nonlocal plan
+        if plan is None and snap:
+            plan = _reference_plan(snap, plan_direction() or "", regime, rules)
+        return plan
+
+    def finish(result: Dict[str, Any]) -> Dict[str, Any]:
+        result["position"] = _position_view(position, snap, result)
+        return result
 
     def terminal(node: str, action: str, label: str, reasons: List[str]) -> Dict[str, Any]:
         trace.append({"node": f"{node}·终止", "name": "终态", "passed": False, "detail": label})
-        return {
+        ref = reference()
+        return finish({
             "action": action,
             "label": label,
             "node": node,
@@ -440,7 +607,9 @@ def decide(
             "confidence": conf,
             "entry": None, "stop": None, "target": None,
             "rr": None, "expectancy_R": None,
-        }
+            "plan_kind": "reference" if ref else "none",
+            "reference": ref,
+        })
 
     # N0 数据
     if not snap:
@@ -507,53 +676,28 @@ def decide(
                  f"回撤计数={hl}, 20根突破={br.get('state')}(跟进{follow}), 5根突破={micro.get('state')}"):
         return terminal("N5", "observe", "结构尚未给出入场触发", ["等二次入场或突破后的跟进"])
 
-    # N6 三价：结构止损 + 结构目标
-    close = float(snap.get("close") or 0)
-    atr_pct = float(snap.get("atr_pct") or 1.0)
-    lo5 = snap.get("low5")
-    ref_lo = float(br.get("ref_low") or 0)
-    ref_hi = float(br.get("ref_high") or 0)
-    magnets = (snap.get("magnets") or {}).get("near") or []
-    entry = close
-    atr_stop = close * (1 - 2 * atr_pct / 100)
-    if direction == "long":
-        # 结构止损取「更近的那一个」：5 日低点（若紧贴）或 2×ATR；不能拿 20 日低点去兜
-        stop = max(atr_stop, (lo5 * 0.997) if lo5 else atr_stop)
-        targets = sorted([m["price"] for m in magnets if m.get("above") and m["price"] > entry])
-    else:
-        atr_stop = close * (1 + 2 * atr_pct / 100)
-        stop = min(atr_stop, (ref_hi * 1.003) if ref_hi else atr_stop)
-        targets = sorted([m["price"] for m in magnets if (not m.get("above")) and m["price"] < entry],
-                         reverse=True)
-
-    # 目标必须「结构上真实存在」且至少 min_rr 倍风险，不能为凑 RR 把目标拉近
-    risk = abs(entry - float(stop))
-    if direction == "long":
-        targets = [x for x in targets if x >= entry + rules.min_rr * risk]
-    else:
-        targets = [x for x in targets if x <= entry - rules.min_rr * risk]
-    target, basis = (targets[0], "结构目标") if targets else (None, "R倍数兜底")
-
-    risk0 = abs(entry - float(stop))
-    if target is None:
-        # 结构目标缺失时才允许用 R 倍数兜底（PA_Agent 的口径：兜底必须写明）
-        target = entry + 2 * risk0 if direction == "long" else entry - 2 * risk0
-
-    stop_pct = abs(entry - float(stop)) / entry * 100 if entry else 99
+    # N6 三价：结构止损 + 结构目标（与参考计划同一套算法，避免两处漂移）
+    ref = reference()
+    if ref is None:
+        return terminal("N6", "observe", "无法给出结构三价", ["缺少收盘价或方向"])
+    entry = ref["entry"]
+    stop = ref["stop"]
+    target = ref["target"]
+    basis = ref["target_basis"]
+    stop_pct = ref["stop_pct"]
     if not _step(trace, "N6", "止损幅度在可接受范围", stop_pct <= rules.max_stop_pct,
                  f"结构止损 {stop_pct:.1f}% ≤ {rules.max_stop_pct:.1f}%" if stop_pct <= rules.max_stop_pct else f"{stop_pct:.1f}% 过大"):
         return terminal("N6", "observe", "止损过宽，放弃", [f"结构止损 {stop_pct:.1f}% 超过上限"])
 
-    eq = pa.trader_equation(entry, stop, target, WIN_RATE_PRIOR.get(regime, DEFAULT_PRIOR))
-    if not _step(trace, "N7", "盈亏比达标", (eq.get("rr") or 0) >= rules.min_rr,
-                 f"RR={eq.get('rr')}"):
-        return terminal("N7", "observe", "盈亏比不足", [f"RR {eq.get('rr')} < {rules.min_rr}"])
-    if not _step(trace, "N8", "交易者方程为正", (eq.get("expectancy_R") or -1) >= rules.min_expectancy,
-                 f"期望 {eq.get('expectancy_R')} R（先验胜率 {eq.get('win_rate')}，非实测）"):
+    if not _step(trace, "N7", "盈亏比达标", (_num(ref.get("rr")) or 0) >= rules.min_rr,
+                 f"RR={ref.get('rr')}"):
+        return terminal("N7", "observe", "盈亏比不足", [f"RR {ref.get('rr')} < {rules.min_rr}"])
+    if not _step(trace, "N8", "交易者方程为正", (_num(ref.get("expectancy_R")) or -1) >= rules.min_expectancy,
+                 f"期望 {ref.get('expectancy_R')} R（先验胜率 {ref.get('win_rate_prior')}，非实测）"):
         return terminal("N8", "observe", "期望值不足", ["先验胜率下期望为负或过薄"])
 
     trace.append({"node": "N9", "name": "终态", "passed": True, "detail": "通过全部闸门"})
-    return {
+    return finish({
         "action": "buy_limit" if direction == "long" else "sell_short",
         "label": "给出条件单计划（非自动执行）",
         "node": "N9",
@@ -562,15 +706,17 @@ def decide(
         "regime": regime,
         "direction": direction,
         "confidence": conf,
-        "entry": round(entry, 3),
-        "stop": round(float(stop), 3),
-        "target": round(float(target), 3),
-        "rr": eq.get("rr"),
-        "expectancy_R": eq.get("expectancy_R"),
-        "stop_pct": round(stop_pct, 2),
+        "entry": ref["entry"],
+        "stop": ref["stop"],
+        "target": ref["target"],
+        "rr": ref["rr"],
+        "expectancy_R": ref["expectancy_R"],
+        "stop_pct": ref["stop_pct"],
         "target_basis": basis,
-        "win_rate_prior": eq.get("win_rate"),
-    }
+        "win_rate_prior": ref["win_rate_prior"],
+        "plan_kind": "executable",
+        "reference": ref,
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -627,6 +773,44 @@ def render_markdown(
             f"｜先验期望 {decision.get('expectancy_R')} R"
         )
         lines.append("- 说明：三价是**计划**不是指令，程序不会自动下单；先验胜率不是实测概率。")
+    else:
+        ref = decision.get("reference") or {}
+        if ref:
+            plan_dir = ref.get("direction")
+            dir_note = (
+                f"，按结构方向 {plan_dir} 计算"
+                if plan_dir and plan_dir != decision.get("direction") else ""
+            )
+            lines.append(
+                f"- 参考计划（闸门未放行{dir_note}，若触发才成立）：入场 {ref.get('entry')}"
+                f"｜止损 {ref.get('stop')}（{ref.get('stop_pct')}%）"
+                f"｜目标 {ref.get('target')}（{ref.get('target_basis', '结构目标')}）"
+                f"｜RR {ref.get('rr')}｜先验期望 {ref.get('expectancy_R')} R"
+            )
+            bad = []
+            gate = ref.get("within_rules") or {}
+            if gate.get("stop_pct_ok") is False:
+                bad.append(f"参考止损 {ref.get('stop_pct')}% 超过上限")
+            if gate.get("rr_ok") is False:
+                bad.append(f"参考 RR {ref.get('rr')} 低于下限")
+            if bad:
+                lines.append("- ⚠️ 参考计划本身不达标：" + "；".join(bad))
+            lines.append("- 说明：参考计划只用于对照持仓与观察，**不是**可执行指令。")
+    holding = decision.get("position") or {}
+    if holding:
+        base = (
+            f"- 持仓对照：持有 {holding.get('quantity')} 股｜成本 {holding.get('cost')}"
+            f"｜浮动盈亏 {holding.get('pnl_pct')}%"
+        )
+        if holding.get("stop") is not None:
+            base += (
+                f"｜结构防守位 {holding.get('stop')}"
+                f"（相对成本 {holding.get('stop_vs_cost_pct')}%）"
+            )
+        else:
+            base += "｜结构防守位暂缺（方向中性或数据不足）"
+        lines.append(base)
+        lines.append(f"- 持仓建议：**{holding.get('view_cn')}**——{holding.get('advice')}")
     lines.append("")
     lines.append("| 节点 | 检查 | 结果 | 依据 |")
     lines.append("|---|---|---|---|")
@@ -734,6 +918,7 @@ def run_two_stage(
     retries: int = 1,
     df: Optional["pd.DataFrame"] = None,
     grounding: bool = True,
+    position: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """完整两阶段流程。``llm`` 为空时走本地诊断（不联网）。
 
@@ -822,7 +1007,7 @@ def run_two_stage(
                 ]
             val = validate_diagnosis(diag, snap)
 
-    decision = decide(diag, snap, val)
+    decision = decide(diag, snap, val, position=position)
     markdown = render_markdown(
         diag, decision, snap, val,
         meta={"source": _source_label(diag, llm), "at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")},

@@ -134,7 +134,14 @@ def rules_from_config(config: Optional[Dict[str, Any]]) -> EntryRules:
         kwargs["vol_basis"] = str(c["entry_vol_basis"])
     from dataclasses import replace
 
-    return replace(DEFAULT_RULES, **kwargs)
+    rules = replace(DEFAULT_RULES, **kwargs)
+    # 一级上限必须高于一级下限、二级过热必须高于一级上限，否则启动区为空，
+    # 「起爆」永远不会触发（旧版本 UI 允许把上限拖到 2.0%，低于 2.5% 的下限）。
+    if rules.l1_max <= rules.l1_min:
+        rules = replace(rules, l1_max=round(rules.l1_min + 0.5, 2))
+    if rules.l2_chg <= rules.l1_max:
+        rules = replace(rules, l2_chg=round(rules.l1_max + 1.0, 2))
+    return rules
 
 
 def prepare_frame(df: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:

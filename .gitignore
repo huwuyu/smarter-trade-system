@@ -5,3 +5,20 @@ __pycache__/
 .cache/
 /data/
 .streamlit/secrets.toml
+
+# 新版前端
+web/node_modules/
+web/dist/
+.stitch/raw/
+.pnpm-store/
+
+# ---- 不对外公开的内部资料（开源发布时排除）----
+/docs/
+/reports/
+/design/
+/.stitch/
+/.s3/
+/.vscode/
+DESIGN.md
+STITCH-PROMPTS.md
+*.tsbuildinfo

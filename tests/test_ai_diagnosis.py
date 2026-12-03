@@ -161,6 +161,48 @@ class DecideTest(unittest.TestCase):
         decision = ad.decide(good_diag(), snap)
         self.assertNotEqual(decision["node"], "N3b")
 
+    def test_blocked_decision_keeps_reference_plan(self):
+        """闸门阻断时也要给出「若触发」的三价，前端不再显示一排「—」。"""
+        diag = good_diag(climax_risk="triggered")
+        decision = ad.decide(diag, SNAP)
+        self.assertEqual(decision["action"], "wait")
+        self.assertEqual(decision["plan_kind"], "reference")
+        self.assertIsNone(decision["entry"])  # 不可执行计划仍保持为空
+        ref = decision["reference"]
+        self.assertIsNotNone(ref, "阻断节点也应给出参考三价")
+        self.assertGreater(ref["entry"], ref["stop"])
+        self.assertGreater(ref["target"], ref["entry"])
+        self.assertIn("stop_pct_ok", ref["within_rules"])
+        markdown = ad.render_markdown(diag, decision, SNAP)
+        self.assertIn("参考计划", markdown)
+
+    def test_neutral_direction_falls_back_to_structural_plan(self):
+        """模型说中性时，参考三价退回特征层 Always-In，避免整排「—」。"""
+        decision = ad.decide(good_diag(direction="neutral", always_in="neutral"), SNAP)
+        self.assertEqual(decision["node"], "N2")
+        ref = decision["reference"]
+        self.assertIsNotNone(ref)
+        self.assertEqual(ref["direction"], "long")
+        self.assertGreater(ref["entry"], ref["stop"])
+
+    def test_position_view_for_held_symbol(self):
+        cost = round(float(SNAP["close"]) * 0.9, 3)
+        decision = ad.decide(good_diag(), SNAP, position={"quantity": 100, "cost": cost})
+        pos = decision["position"]
+        self.assertIsNotNone(pos)
+        self.assertTrue(pos["held"])
+        self.assertAlmostEqual(pos["pnl_pct"], 11.11, places=1)
+        self.assertIsNotNone(pos["stop"])
+        self.assertIn(pos["view"], ("hold", "add", "trim", "exit_watch", "observe"))
+        self.assertTrue(pos["advice"])
+        self.assertIn("持仓对照", ad.render_markdown(good_diag(), decision, SNAP))
+
+    def test_position_view_without_holding(self):
+        self.assertIsNone(ad.decide(good_diag(), SNAP)["position"])
+        self.assertIsNone(
+            ad.decide(good_diag(), SNAP, position={"quantity": 0, "cost": 10})["position"]
+        )
+
     def test_long_plan_has_sane_prices(self):
         decision = ad.decide(good_diag(), SNAP)
         self.assertIn(decision["action"], ("buy_limit", "observe", "wait"))

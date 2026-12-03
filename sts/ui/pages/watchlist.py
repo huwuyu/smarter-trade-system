@@ -83,15 +83,10 @@ def _sidebar_controls() -> Dict[str, Any]:
         adjust_label = st.selectbox(
             "复权方式", list(ADJUST_MAP.keys()), index=0, key="bulk_adjust_label"
         )
-        period = st.radio(
-            "图表周期",
-            ["1日", "5日", "日线", "周线", "月线"],
-            index=0, horizontal=True, key="bulk_period",
-        )
     return {
         "lookback": int(lookback),
         "adjust": ADJUST_MAP.get(adjust_label, "qfq"),
-        "period": period,
+        "period": "1日",
     }
 
 
@@ -145,7 +140,10 @@ def render_watchlist_page(cfg: Dict[str, Any]) -> None:
         router.set_param(view=target_view)
         st.rerun()
 
-    controls = _sidebar_controls()
+    # 迷你图是固定分时图，不需要图表周期/复权等批量图表控件。
+    controls = _sidebar_controls() if current_view == "list" else {
+        "lookback": LOOKBACK_DEFAULT, "adjust": "qfq", "period": "1日",
+    }
     st.divider()
 
     if current_type == "offfund":

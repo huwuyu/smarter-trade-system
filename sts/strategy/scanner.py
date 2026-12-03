@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 import pandas as pd
 import requests
@@ -58,7 +58,16 @@ def load_universe(limit: Optional[int] = None,
 
 
 def _tx_symbol(code: str) -> str:
-    return ("sh" if code.startswith("6") else "sz") + code
+    """腾讯行情前缀。
+
+    不能只按「6 开头 = 沪市」判断：ETF/LOF 里 51/52/56/58 开头（如 510300、
+    512560、560110、588000）也在上交所，用 sz 前缀会返回 ``v_pv_none_match``，
+    表现为「持仓里的 ETF 拿不到当日涨跌」。
+    """
+    code = str(code).zfill(6)
+    if code.startswith(("6", "5", "9")):
+        return "sh" + code
+    return "sz" + code
 
 
 def fetch_quotes(codes: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -109,9 +118,12 @@ def screen(
     max_retrace: float = 0.40,
     vwap_tolerance: float = 0.998,
     top: int = 15,
+    exclude: Optional[set] = None,
 ) -> List[Dict[str, Any]]:
     rows = []
     for code, q in quotes.items():
+        if exclude and code in exclude:
+            continue
         price, pct, amount, vr = q.get("price"), q.get("pct"), q.get("amount"), q.get("vr")
         if None in (price, pct, amount):
             continue
@@ -387,23 +399,31 @@ def message_for(pick: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def scan_picks(top: int = 3, shortlist: int = 15, limit_universe: Optional[int] = None,
+def scan_picks(top: int = 8, shortlist: int = 30, limit_universe: Optional[int] = None,
                budget_seconds: float = 60.0,
                exclude_gem: bool = True,
                pa_veto: bool = False,
                chain: Optional[FilterChain] = None,
-               report: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+               report: Optional[Dict[str, Any]] = None,
+               exclude_codes: Optional[Iterable[str]] = None,
+               overheat_pct: float = 6.0) -> List[Dict[str, Any]]:
     """扫描并返回入选标的。
 
     ``chain`` 不传时按 ``data/filter_chain.json`` 构建（默认启用基本面/技术面关卡）；
-    传入 ``report`` 字典时，会把各关卡拦截统计写回该字典，便于监控日志落盘。
+    传入 ``report`` 字典时，会把漏斗统计与各关卡拦截情况写回该字典，便于监控日志落盘。
+    ``exclude_codes`` 里的代码（持仓/自选）不参与精选，避免占用推送名额；
+    ``overheat_pct`` 以上的标的排在最后，作为「已拉升，等回踩」而不是可买精选。
     """
     chain = chain if chain is not None else FilterChain.from_config()
+    exclude = {str(c).zfill(6) for c in (exclude_codes or []) if str(c).strip()}
     universe = load_universe(limit=limit_universe, exclude_gem=exclude_gem)
     codes = [u["code"] for u in universe]
     quotes = fetch_quotes(codes)
-    candidates = screen(quotes, top=shortlist)
+    candidates = screen(quotes, top=shortlist, exclude=exclude)
+    # 先分析未过热的（可买的），过热票只在还有预算时看，避免 30 个名额被高涨幅票吃光。
+    candidates.sort(key=lambda c: bool((c.get("pct") or 0.0) >= overheat_pct))
     picks = []
+    analyzed = 0
     deadline = time.time() + budget_seconds
     idx_pct = _index_pct()
     from sts.data import fund_flow as _ff
@@ -414,15 +434,32 @@ def scan_picks(top: int = 3, shortlist: int = 15, limit_universe: Optional[int] 
             fund = _ff.fetch(c["code"])
         except Exception:  # noqa: BLE001
             fund = None
+        analyzed += 1
         p = analyze(c["code"], c, quotes=quotes, index_pct=idx_pct, fund=fund,
                     pa_veto=pa_veto, chain=chain)
         if p:
             picks.append(p)
+
+    # 可买的（未过热）排前面，同档再按信号强度；过热票排在最后，只做提示。
+    picks.sort(
+        key=lambda p: (
+            (p.get("pct") or 0.0) < overheat_pct,
+            p["signal"] == "买点信号",
+            p["score"],
+            p["strength"] or 0,
+        ),
+        reverse=True,
+    )
+    result = picks[:top]
     if report is not None:
         report.clear()
+        report.update({
+            "universe": len(universe), "quoted": len(quotes),
+            "shortlist": len(candidates), "analyzed": analyzed,
+            "qualified": len(picks), "selected": len(result),
+            "exclude_codes": len(exclude), "overheat_pct": overheat_pct,
+        })
         report.update(chain.stats())
-    picks.sort(key=lambda p: (p["signal"] == "买点信号", p["score"], p["strength"] or 0), reverse=True)
-    result = picks[:top]
     try:
         LATEST_PICKS_FILE.parent.mkdir(parents=True, exist_ok=True)
         LATEST_PICKS_FILE.write_text(json.dumps({

@@ -81,6 +81,27 @@ from sts.monitor.state import _MonitorState, _monitor_state
 _ACTIVE_BUS: Optional[EventBus] = None
 
 
+def _pick_gate(
+    pick: Dict[str, Any], min_pct: float, overheat_pct: float, max_retrace: float
+) -> tuple[bool, str]:
+    """精选推送前的最后一道闸：返回 (是否推送, 拦截原因)。
+
+    被拦截不占用冷却时间——早盘涨幅不够、午后才启动的票仍能在后面推出去。
+    """
+    pct = _safe_float(pick.get("pct")) or 0.0
+    if pct < min_pct:
+        return False, f"涨幅 {pct:.1f}% 低于 {min_pct:.1f}%"
+    if pct >= overheat_pct:
+        return False, f"涨幅 {pct:.1f}% 已拉升，等回踩"
+    retrace = _safe_float(pick.get("retrace"))
+    if retrace is not None and retrace >= max_retrace:
+        return False, f"上影回吐 {retrace * 100:.0f}%"
+    fund_net = _safe_float((pick.get("fund") or {}).get("main_net"))
+    if fund_net is not None and fund_net <= 0:
+        return False, "主力净流出"
+    return True, ""
+
+
 def _deliver(config: Dict[str, Any], state: _MonitorState, message: str,
              kind: str, code: str = "-") -> None:
     """把一条消息交给事件队列（非阻塞）；没有总线时同步发送兜底。"""
@@ -154,6 +175,15 @@ def _monitor_loop_body(config: Dict[str, Any], state: _MonitorState) -> None:
     latest_picks: List[Dict[str, Any]] = []
     scan_every = max(5, int(config.get("scan_interval", 15))) * 60
     last_scan = 0.0
+    # 全市场精选：一次扫更多候选、只推未过热的，且按「每轮/每日」双重限流。
+    scan_shortlist = max(10, int(config.get("scan_shortlist", 30) or 30))
+    scan_top = max(3, int(config.get("scan_top", 10) or 10))
+    scan_min_pct = max(1.0, float(config.get("scan_min_pct", 1.5) or 1.5))
+    scan_overheat = max(4.0, float(config.get("scan_overheat_pct", 6.0) or 6.0))
+    scan_push_per_run = max(1, int(config.get("scan_push_per_run", 3) or 3))
+    scan_push_daily = max(1, int(config.get("scan_push_daily", 12) or 12))
+    pick_day = ""
+    pick_sent_today = 0
     last_archive_day = ""
 
     while not state.stop.is_set():
@@ -490,17 +520,24 @@ def _monitor_loop_body(config: Dict[str, Any], state: _MonitorState) -> None:
                     state.last_error = "汇总推送失败：" + _human_error(exc)
 
         # ---- 全市场选股扫描（每 N 分钟一次，仅盘中 9:30–14:55）----
+        # 选股只推「非持仓/非自选」且未过热的票，避免被自己的票占满名额；
+        # 被拦截的候选不占用 6 小时冷却，等它回到可买区间还能再推。
         _now_min = datetime.now().hour * 60 + datetime.now().minute
         _in_scan_window = _market_open_now() and _now_min < 14 * 60 + 55
         if (scan_enabled and mkt_scanner is not None and _in_scan_window
                 and time.time() - last_scan >= scan_every):
             last_scan = time.time()
             _scan_t0 = time.time()
+            _scan_report: Dict[str, Any] = {}
             try:
                 picks = mkt_scanner.scan_picks(
-                    top=3,
+                    top=scan_top,
+                    shortlist=scan_shortlist,
                     exclude_gem=bool(config.get("exclude_gem", True)),
                     pa_veto=bool(config.get("pa_veto_enabled", False)),
+                    exclude_codes=sorted(watch_set),
+                    overheat_pct=scan_overheat,
+                    report=_scan_report,
                 )
                 _elapsed = time.time() - _scan_t0
                 # 扫描过慢或已收盘，结果作废（避免收盘后才推送）
@@ -517,55 +554,46 @@ def _monitor_loop_body(config: Dict[str, Any], state: _MonitorState) -> None:
                             "elapsed": round(time.time() - _scan_t0, 1),
                             "phase": state.phase, "picks": len(picks),
                             "codes": [p["code"] for p in picks],
+                            "funnel": _scan_report,
                         }, ensure_ascii=False) + "\n")
                 except Exception:  # noqa: BLE001
                     pass
                 if digest_mode:
                     latest_picks = picks
                 else:
+                    _today_key = datetime.now().date().isoformat()
+                    if pick_day != _today_key:
+                        pick_day, pick_sent_today = _today_key, 0
+                    _sent_this_scan = 0
                     for pick in picks:
-                        key = (pick["code"], "pick", pick.get("date") or datetime.now().strftime("%Y-%m-%d"))
-                        if not _alert_allowed(key, state, cooldown_seconds=6 * 3600):
+                        if (_sent_this_scan >= scan_push_per_run
+                                or pick_sent_today >= scan_push_daily):
+                            break
+                        code = str(pick.get("code") or "")
+                        _ok, _why = _pick_gate(
+                            pick, scan_min_pct, scan_overheat, rules.l2_retrace
+                        )
+                        if not _ok:
+                            _log_push("选股拦截", code, True, _why)
                             continue
-                        _pct = _safe_float(pick.get("pct")) or 0.0
-                        _retrace = _safe_float(pick.get("retrace"))
-                        _fund_net = _safe_float((pick.get("fund") or {}).get("main_net"))
-                        # 与起爆规则对齐：未到启动区不推 / 过热禁追 / 资金净流出拦截
-                        if _pct < rules.l1_min:
-                            _log_push(
-                                "选股拦截", pick["code"], True,
-                                f"涨幅 {_pct:.1f}% 未到启动区 {rules.l1_min:.1f}%",
-                            )
-                            continue
-                        if _pct >= rules.l2_chg or (
-                            _retrace is not None and _retrace >= rules.l2_retrace
+                        if not _alert_allowed(
+                            (code, "pick", _today_key), state, cooldown_seconds=6 * 3600
                         ):
-                            message = (
-                                f"【STS 过热禁追】{now}\n"
-                                f"{pick.get('name') or pick.get('code')}（{pick['code']}）"
-                                f"{(_safe_float(pick.get('price')) or 0):.2f}　{_pct:+.2f}%\n"
-                                "⚠️ 情绪过热，仅限持仓者观察止盈，严禁新开仓"
-                            )
-                        elif _fund_net is not None and _fund_net <= 0:
-                            _log_push("选股拦截", pick["code"], True, "主力净流出")
                             continue
-                        else:
-                            message = mkt_scanner.message_for(pick)
-                            if bool(config.get("ignition_enabled", True)):
-                                message = message.replace(
-                                    "【STS 选股】", "【STS 选股观察】", 1
-                                )
-                            if _pct > rules.l1_max and rules.window_only:
-                                message += "\n⚠️ 已过一级启动区（>3.8%），不追高，等回踩"
-                            if regime and (
-                                regime.get("state") == "risk_off"
-                                or regime.get("long_trend") == "down"
-                            ) and "中长期下降趋势" not in message:
-                                message += "\n⚠️ 大盘 risk_off：仅观察，禁止开新仓"
-                        _deliver(config, state, message, "选股", pick["code"])
+                        message = mkt_scanner.message_for(pick).replace(
+                            "【STS 选股】", "【STS 全市场精选】", 1
+                        )
+                        if regime and (
+                            regime.get("state") == "risk_off"
+                            or regime.get("long_trend") == "down"
+                        ) and "中长期下降趋势" not in message:
+                            message += "\n⚠️ 大盘 risk_off：仅观察，禁止开新仓"
+                        _deliver(config, state, message, "选股", code)
                         with state.lock:
                             state.alerts.append({"time": now, "message": message})
                             state.alerts = state.alerts[-50:]
+                        _sent_this_scan += 1
+                        pick_sent_today += 1
             except Exception as exc:  # noqa: BLE001
                 with state.lock:
                     state.last_error = "选股扫描失败：" + _human_error(exc)

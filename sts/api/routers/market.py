@@ -1,0 +1,358 @@
+"""行情接口：全球指数、A 股大盘、板块、期货、单股详情与 K 线。
+
+对应设计稿 S2（行情 · 大盘）、S3（行情 · 板块）、S5（个股 · 行情）。
+所有上游请求都经 :mod:`sts.api.cache` 做 30 秒 TTL 缓存，避免前端多屏同时刷新时
+把腾讯/新浪接口打爆（东方财富按 IP 限流，能少请求就少请求）。
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Query
+
+from sts.api.cache import cached
+from sts.api.serializers import clean, num, records
+
+router = APIRouter(tags=["market"])
+
+QUOTE_TTL = 30
+HISTORY_TTL = 300
+
+
+# ---------------------------------------------------------------------------
+# 全球 / A 股大盘
+# ---------------------------------------------------------------------------
+@router.get("/market/indices")
+def indices(group: str | None = Query(None, description="A股 / 港股 / 美股 / 欧洲 / 亚太")) -> dict[str, Any]:
+    """全球主要指数快照 + 涨跌家数统计（S2 指数卡与广度条）。"""
+    from sts.data.global_market import board_breadth, load_indices
+
+    rows = cached("indices", QUOTE_TTL, load_indices) or []
+    if group:
+        rows = [r for r in rows if str(r.get("group")) == group]
+    stat = board_breadth(rows)
+    return clean({
+        "rows": rows,
+        "breadth": stat,
+        "asof": rows[0].get("asof") if rows else "",
+    })
+
+
+@router.get("/market/boards")
+def boards(limit: int = Query(60, ge=1, le=200)) -> dict[str, Any]:
+    """A 股行业板块涨跌（S3 热力图 + 涨跌榜）。"""
+    from sts.data.global_market import board_breadth, load_industry_boards
+
+    result = cached("boards", QUOTE_TTL, load_industry_boards)
+    rows = list(getattr(result, "rows", []) or [])
+    ranked = sorted(rows, key=lambda r: num(r.get("pct")) or 0.0, reverse=True)
+    return clean({
+        "rows": ranked[:limit],
+        "all": ranked,
+        "source": getattr(result, "source", ""),
+        "asof": getattr(result, "asof", ""),
+        "note": getattr(result, "note", ""),
+        "breadth": board_breadth(rows),
+    })
+
+
+@router.get("/market/commodities")
+def commodities(group: str | None = None) -> dict[str, Any]:
+    """期货与大宗商品（S2 期货页签）。"""
+    from sts.data.global_market import board_breadth, load_commodities
+
+    rows = cached("commodities", QUOTE_TTL, load_commodities) or []
+    if group:
+        rows = [r for r in rows if str(r.get("group")) == group]
+    return clean({"rows": rows, "breadth": board_breadth(rows)})
+
+
+@router.get("/market/overview")
+def overview() -> dict[str, Any]:
+    """一次取齐大盘页需要的三块数据，减少前端并发请求数。"""
+    from sts.data.global_market import board_breadth, load_commodities, load_indices, load_industry_boards
+
+    indices_rows = cached("indices", QUOTE_TTL, load_indices) or []
+    board_result = cached("boards", QUOTE_TTL, load_industry_boards)
+    board_rows = list(getattr(board_result, "rows", []) or [])
+    commodity_rows = cached("commodities", QUOTE_TTL, load_commodities) or []
+
+    a_rows = [r for r in indices_rows if r.get("group") == "A股"]
+    return clean({
+        "indices": indices_rows,
+        "a_indices": a_rows,
+        "indices_breadth": board_breadth(a_rows or indices_rows),
+        "boards": sorted(board_rows, key=lambda r: num(r.get("pct")) or 0.0, reverse=True),
+        "boards_source": getattr(board_result, "source", ""),
+        "boards_breadth": board_breadth(board_rows),
+        "commodities": commodity_rows,
+        "commodities_breadth": board_breadth(commodity_rows),
+    })
+
+
+# ---------------------------------------------------------------------------
+# 单股
+# ---------------------------------------------------------------------------
+@router.get("/stocks/{symbol}/quote")
+def quote(symbol: str) -> dict[str, Any]:
+    """实时报价条（S5 顶部）：最新价、涨跌、量比、换手、市值。"""
+    from sts.data.market import _fetch_quote
+
+    payload = cached(f"quote:{symbol}", QUOTE_TTL, lambda: _fetch_quote(symbol))
+    data = dict((payload or {}).get("data") or {})
+    return clean({
+        "symbol": symbol,
+        "ok": bool((payload or {}).get("ok")),
+        "source": (payload or {}).get("source", ""),
+        "error": (payload or {}).get("error", ""),
+        "quote": data,
+        "name": data.get("名称") or symbol,
+        "price": data.get("最新"),
+        "change": data.get("涨跌"),
+        "pct": data.get("涨幅"),
+        "open": data.get("今开"),
+        "high": data.get("最高"),
+        "low": data.get("最低"),
+        "prev_close": data.get("昨收"),
+        "volume": data.get("总手"),
+        "amount": data.get("金额"),
+        "turnover": data.get("换手"),
+        "volume_ratio": data.get("量比"),
+        "pe": data.get("市盈率"),
+        "total_mv": data.get("总市值"),
+        "float_mv": data.get("流通市值"),
+    })
+
+
+@router.get("/stocks/{symbol}/history")
+def history(
+    symbol: str,
+    lookback: int = Query(250, ge=30, le=1200),
+    adjust: str = Query("qfq", description="qfq / hfq / ''（不复权）"),
+    kind: str = Query("daily"),
+) -> dict[str, Any]:
+    """日线 + 指标（MA/MACD/RSI/ATR/九转），供前端自绘 K 线。"""
+    from sts.core.indicators import calculate_indicators
+    from sts.data.market import _fetch_history, _normalize_history
+
+    def _load() -> dict[str, Any]:
+        today = date.today()
+        start = (today - timedelta(days=int(lookback * 2.2) + 45)).strftime("%Y%m%d")
+        payload = _fetch_history(symbol, start, today.strftime("%Y%m%d"), adjust, kind=kind)
+        if not payload.get("ok") or payload.get("data") is None or payload["data"].empty:
+            raise HTTPException(status_code=502, detail=payload.get("error") or "历史行情不可用")
+        frame = calculate_indicators(_normalize_history(payload["data"]))
+        frame = frame.tail(lookback)
+        frame["日期"] = frame["日期"].astype(str)
+        return {
+            "source": payload.get("source", ""),
+            "bars": records(frame),
+        }
+
+    return clean(cached(f"history:{symbol}:{lookback}:{adjust}:{kind}", HISTORY_TTL, _load))
+
+
+@router.get("/stocks/{symbol}/intraday")
+def intraday(symbol: str, days: int = Query(1, ge=1, le=5)) -> dict[str, Any]:
+    """分时（S5 分时图 / 自选迷你图）。"""
+    from sts.data.market import _fetch_intraday_cached
+
+    def _load() -> dict[str, Any]:
+        frame = _fetch_intraday_cached(symbol, days)
+        if frame is None or len(frame) == 0:
+            return {"rows": []}
+        frame = frame.copy()
+        frame["时间"] = frame["时间"].astype(str)
+        return {"rows": records(frame)}
+
+    return clean(cached(f"intraday:{symbol}:{days}", QUOTE_TTL, _load))
+
+
+@router.get("/stocks/{symbol}/detail")
+def detail(
+    symbol: str,
+    lookback: int = Query(250, ge=60, le=1200),
+    adjust: str = Query("qfq"),
+) -> dict[str, Any]:
+    """S5 一次性数据：盘面 metrics + 历史 + 分时 + 资料。
+
+    内部复用 ``load_market_data``，与 Streamlit 个股页完全同一套口径
+    （实时快照缺失时回退最新日线、指标同样由 ``calculate_indicators`` 计算）。
+    """
+    from sts.data.market import _fetch_intraday_cached
+    from sts.services.market import load_market_data
+
+    def _load() -> dict[str, Any]:
+        metrics, frame, warnings = load_market_data(symbol, lookback, adjust)
+        hist = frame.copy()
+        hist["日期"] = hist["日期"].astype(str)
+        try:
+            intra = _fetch_intraday_cached(symbol, 1)
+        except Exception:  # noqa: BLE001 - 分时失败不影响主图
+            intra = None
+        if intra is not None and len(intra):
+            intra = intra.copy()
+            intra["时间"] = intra["时间"].astype(str)
+            intra_rows = records(intra)
+        else:
+            intra_rows = []
+        # 分时副图「大单净量」用：东财分钟级资金流，取不到就返回 None，前端显示不可用。
+        try:
+            from sts.data.market import _fetch_intraday_fund_flow
+
+            flow = _fetch_intraday_fund_flow(symbol)
+        except Exception:  # noqa: BLE001 - 资金流失败不影响主图
+            flow = None
+        flow_payload = None
+        if flow and flow.get("series") is not None:
+            series = flow["series"].copy()
+            series["时间"] = series["时间"].astype(str)
+            flow_payload = {
+                "time": flow.get("time"),
+                "main": flow.get("main"),
+                "large": flow.get("large"),
+                "super_large": flow.get("super_large"),
+                "large_total": flow.get("large_total"),
+                "rows": records(series[["时间", "大单", "超大单", "主力"]]),
+            }
+        return {
+            "metrics": metrics,
+            "warnings": warnings,
+            "bars": records(hist),
+            "intraday": intra_rows,
+            "flow": flow_payload,
+        }
+
+    return clean(cached(f"detail:{symbol}:{lookback}:{adjust}", QUOTE_TTL, _load))
+
+
+def _local_position(symbol: str) -> dict[str, Any] | None:
+    """本地账本里这一只是否有持仓；有就返回数量 / 成本，供诊断给出持仓视角。"""
+    try:
+        from sts.data.portfolio_store import load_portfolio
+
+        frame, _meta = load_portfolio()
+        if frame is None or len(frame) == 0:
+            return None
+        code = str(symbol).strip().zfill(6)
+        hit = frame[frame["代码"].astype(str).str.zfill(6) == code]
+        if hit.empty:
+            return None
+        row = hit.iloc[0]
+        qty = float(row.get("持仓数量") or 0)
+        cost = float(row.get("成本价") or 0)
+        if qty <= 0 or cost <= 0:
+            return None
+        return {"quantity": qty, "cost": cost, "name": str(row.get("名称") or "")}
+    except Exception:  # noqa: BLE001 - 账本异常不能让诊断 500
+        return None
+
+
+def _ai_engine_label(source: str, llm: Any) -> str:
+    if source == "local_fallback":
+        return "本地规则（大模型降级）"
+    if source == "local" or llm is None:
+        return "本地规则引擎"
+    return "大模型"
+
+
+@router.post("/stocks/{symbol}/ai")
+def ai_diagnose(symbol: str, use_llm: bool = True, force: bool = False) -> dict[str, Any]:
+    """单股 AI 技术面诊断（结构化两阶段）。
+
+    有 API Key 走大模型；没有则降级为本地规则引擎 —— 与 Streamlit 版同一套
+    ``ai_diagnosis.run_two_stage``，保证新界面不会因为没配 Key 就没有报告。
+
+    ``use_llm`` 必须进缓存键：页面进站会先用 ``use_llm=false`` 算本地规则，
+    若两者共用一个键，用户点「AI 诊断」拿到的其实是刚才那份本地结果。
+    ``force=true`` 让「重新生成」绕过缓存，真的再调一次模型。
+    """
+    from sts.services import ai_diagnosis as ai_diag
+    from sts.services import llm_router
+    from sts.services.app_settings import effective_ai_config
+    from sts.services.market import load_market_data
+    from sts.strategy import pa_structure as pa
+
+    position = _local_position(symbol)
+    fingerprint = f"{position['quantity']:.2f}:{position['cost']:.3f}" if position else "0"
+
+    def _load() -> dict[str, Any]:
+        _metrics, frame, warnings = load_market_data(symbol, 250, "qfq")
+        if frame is None or len(frame) == 0:
+            raise HTTPException(status_code=502, detail="日线不可用，无法诊断")
+        snap = pa.snapshot(frame, symbol=symbol)
+        llm = None
+        model = ""
+        if use_llm:
+            try:
+                cfg = effective_ai_config()
+                model = str(cfg.get("model") or "")
+                if cfg.get("api_key"):
+                    llm = llm_router.build_router(cfg["base_url"], cfg["api_key"], cfg["model"])
+            except Exception:  # noqa: BLE001 - 配置缺失就退回本地引擎
+                llm = None
+        res = ai_diag.run_two_stage(
+            snap, llm=llm, symbol=symbol, df=frame, audit=False, position=position
+        )
+        diagnosis = res.get("diagnosis") or {}
+        source = str(diagnosis.get("_source") or ("local" if llm is None else "llm"))
+        return {
+            "symbol": symbol,
+            "engine": _ai_engine_label(source, llm),
+            "source": source,
+            "model": model if llm is not None else "",
+            "fallback_reason": list(diagnosis.get("_fallback_reason") or [])[:4],
+            "markdown": res.get("markdown", ""),
+            "decision": res.get("decision") or {},
+            "elapsed": res.get("elapsed"),
+            "warnings": warnings,
+            "position": position,
+        }
+
+    key = f"ai:{symbol}:{'llm' if use_llm else 'local'}:{fingerprint}"
+    if force:
+        from sts.api.cache import invalidate
+
+        invalidate(key)
+    return clean(cached(key, 120, _load))
+
+
+@router.get("/stocks/{symbol}/signal")
+def signal(symbol: str) -> dict[str, Any]:
+    """v2 信号（买点/卖点/评分/仓位/止损），S5 信号卡与 S4 榜单共用。"""
+    from sts.strategy.daily import evaluate_trade_signal
+    from sts.strategy import signal_engine as se
+    from sts.core.indicators import calculate_indicators
+    from sts.data.market import _fetch_history, _normalize_history
+
+    def _load() -> dict[str, Any]:
+        today = date.today()
+        payload = _fetch_history(
+            symbol,
+            (today - timedelta(days=420)).strftime("%Y%m%d"),
+            today.strftime("%Y%m%d"),
+            "qfq",
+        )
+        if not payload.get("ok") or payload.get("data") is None or payload["data"].empty:
+            raise HTTPException(status_code=502, detail="日线不可用，无法计算信号")
+        frame = calculate_indicators(_normalize_history(payload["data"]))
+        try:
+            regime = se.index_regime() or {}
+        except Exception:  # noqa: BLE001
+            regime = {}
+        result = se.evaluate(
+            frame, len(frame) - 1, code=symbol, base_fn=evaluate_trade_signal, regime=regime
+        )
+        return {"symbol": symbol, "signal": result}
+
+    return clean(cached(f"signal:{symbol}", HISTORY_TTL, _load))
+
+
+@router.post("/market/refresh")
+def refresh() -> dict[str, Any]:
+    """页头「刷新」：清掉接口层缓存，下一次请求重新拉上游。"""
+    from sts.api.cache import invalidate
+
+    invalidate()
+    return {"ok": True, "now": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}

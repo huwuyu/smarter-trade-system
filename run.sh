@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# STS — Smarter Trade System 启动脚本
+# STS — Smarter Trade System（旧版 Streamlit 界面）
+#
+# ⚠️ 这是**旧版**界面（Streamlit，端口 8501）。
+#    新版 React 界面请用：./run_web.sh  → http://127.0.0.1:8600
+#    两套界面读写同一份 data/ 账本，不要同时开着写。
+#
 # 用法：./run.sh
 # 可选：STS_PORT=8601 ./run.sh
 set -euo pipefail
@@ -22,7 +27,8 @@ if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN >/de
   exit 1
 fi
 
-echo "🚀 STS 启动中：http://127.0.0.1:${PORT}"
+echo "🚀 STS（旧版 Streamlit）启动中：http://127.0.0.1:${PORT}"
+echo "   新版 React 界面在另一个脚本：./run_web.sh → http://127.0.0.1:8600"
 echo "   按 Ctrl+C 停止"
 echo
 

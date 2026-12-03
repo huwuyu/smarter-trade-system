@@ -482,9 +482,23 @@ def _compute_report(
             except Exception:  # noqa: BLE001
                 exp_text = ""
 
+            position = None
+            try:
+                from sts.data.portfolio_store import load_portfolio
+
+                frame, _meta = load_portfolio()
+                hit = frame[frame["代码"].astype(str).str.zfill(6) == str(symbol).zfill(6)]
+                if len(hit):
+                    qty = float(hit.iloc[0].get("持仓数量") or 0)
+                    cost = float(hit.iloc[0].get("成本价") or 0)
+                    if qty > 0 and cost > 0:
+                        position = {"quantity": qty, "cost": cost}
+            except Exception:  # noqa: BLE001 - 持仓读取失败不影响诊断
+                position = None
+
             res = ai_diag.run_two_stage(
                 snap, market_context=market_ctx, experience_text=exp_text,
-                llm=llm, symbol=symbol, df=df,
+                llm=llm, symbol=symbol, df=df, position=position,
             )
             try:
                 if res["decision"].get("action") == "buy_limit":

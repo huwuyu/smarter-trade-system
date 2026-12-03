@@ -110,6 +110,12 @@ DEFAULT_SCOPE: Dict[str, Any] = {
     "entry_ma5_dev_max": 2.0,
     "entry_pos5_min": 20.0,
     "entry_pos5_max": 45.0,
+    "scan_shortlist": 30,
+    "scan_top": 10,
+    "scan_min_pct": 1.5,
+    "scan_overheat_pct": 6.0,
+    "scan_push_per_run": 3,
+    "scan_push_daily": 12,
 }
 _SCOPE_KEYS = tuple(DEFAULT_SCOPE)
 

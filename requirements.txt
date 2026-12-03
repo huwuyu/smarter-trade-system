@@ -14,3 +14,8 @@ streamlit-autorefresh>=1.0
 
 # 可选：桌面原生通知（不装也能运行，只是不弹系统通知）
 # plyer>=2.1
+
+# 新版前端（React）所需的后端接口层
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9
