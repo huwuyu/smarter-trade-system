@@ -8,6 +8,7 @@ import { BarMeter } from '@/components/charts'
 import { Tabs } from '@/components/Tabs'
 import { classNames, fmtNum, fmtPct, toneOf } from '@/lib/format'
 import type { PickRow, RiskRow } from '@/types/api'
+import { SentimentSummary } from './SentimentCard'
 
 export interface StocksTabProps {
   readonly nonce: number
@@ -105,6 +106,7 @@ function BuyBoard({ nonce }: { readonly nonce: number }) {
 
   return (
     <div className="space-y-4">
+      <SentimentSummary nonce={nonce} />
       <div className="flex items-center justify-between gap-3">
         <span className="text-label text-ink-2">
           {data?.generated_at ? `扫描时间 ${data.generated_at} · 候选 ${rows.length} 只` : '还没有扫描结果'}

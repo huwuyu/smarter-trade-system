@@ -34,12 +34,42 @@ def put(key: Hashable, value: Any, ttl: float) -> Any:
     return value
 
 
-def cached(key: Hashable, ttl: float, producer: Callable[[], Any]) -> Any:
-    """命中直接返回；未命中调用 ``producer()`` 并缓存 ``ttl`` 秒。"""
+_KEY_LOCKS: dict[Hashable, threading.Lock] = {}
+
+
+def _key_lock(key: Hashable) -> threading.Lock:
+    with _LOCK:
+        lock = _KEY_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _KEY_LOCKS[key] = lock
+        return lock
+
+
+def cached(
+    key: Hashable,
+    ttl: float,
+    producer: Callable[[], Any],
+    *,
+    failed: Callable[[Any], bool] | None = None,
+    fail_ttl: float = 10.0,
+) -> Any:
+    """命中直接返回；未命中调用 ``producer()`` 并缓存 ``ttl`` 秒。
+
+    - single-flight：同一 key 并发未命中时，只有第一个调用方执行 ``producer``，
+      其余调用方等待并复用结果（东方财富限流时，并发放大会让封禁时间更长）。
+    - 负缓存：``failed(value)`` 为真时只缓存 ``fail_ttl`` 秒，限流期间不反复打上游。
+    """
     hit = get(key)
     if hit is not None:
         return hit
-    return put(key, producer(), ttl)
+    with _key_lock(key):
+        hit = get(key)  # 等锁期间可能已被其他线程填充
+        if hit is not None:
+            return hit
+        value = producer()
+        use_ttl = fail_ttl if failed is not None and failed(value) else ttl
+        return put(key, value, use_ttl)
 
 
 def invalidate(prefix: str | None = None) -> None:

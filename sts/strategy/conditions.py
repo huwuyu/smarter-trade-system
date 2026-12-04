@@ -129,25 +129,10 @@ def index_regime(ts: Any = None) -> Dict[str, Any]:
 # 市场广度（可选，失败即降级）
 # ---------------------------------------------------------------------------
 def _breadth_from_legu() -> Optional[Dict[str, Any]]:
-    """乐咕乐股「赚钱效应」：一次小请求拿到涨跌/涨停/跌停家数。"""
-    import akshare as ak
+    """乐咕乐股「赚钱效应」：一次小请求拿到涨跌/涨停/跌停家数（实现位于数据层）。"""
+    from sts.data.sentiment import fetch_breadth_legu
 
-    df = ak.stock_market_activity_legu()
-    kv = {str(r.get("item")): r.get("value") for r in df.to_dict("records")}
-    up = int(float(kv.get("上涨") or 0))
-    down = int(float(kv.get("下跌") or 0))
-    flat = int(float(kv.get("平盘") or 0))
-    limit_up = int(float(kv.get("真实涨停") or kv.get("涨停") or 0))
-    limit_down = int(float(kv.get("真实跌停") or kv.get("跌停") or 0))
-    if up + down == 0:
-        return None
-    return {
-        "up": up, "down": down, "flat": flat,
-        "limit_up": limit_up, "limit_down": limit_down,
-        "total": up + down + flat,
-        "as_of": str(kv.get("统计日期") or "")[:16],
-        "source": "乐咕",
-    }
+    return fetch_breadth_legu()
 
 
 def _breadth_from_spot() -> Optional[Dict[str, Any]]:

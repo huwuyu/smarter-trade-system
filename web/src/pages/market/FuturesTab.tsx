@@ -1,5 +1,6 @@
 /** 期货与大宗商品（S2 的「期货」一级 tab）。 */
 import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { api } from '@/lib/api'
 import { useAsync } from '@/hooks/useAsync'
 import { Card, CardHeader, LoadingRows, Notice } from '@/components/ui'
@@ -22,6 +23,7 @@ const GROUPS = [
 
 export default function FuturesTab({ nonce }: FuturesTabProps) {
   const [group, setGroup] = useState('all')
+  const navigate = useNavigate()
   const commodities = useAsync(() => api.commodities(), [nonce])
 
   const all = commodities.data?.rows ?? []
@@ -56,7 +58,11 @@ export default function FuturesTab({ nonce }: FuturesTabProps) {
             </thead>
             <tbody>
               {rows.map((row) => (
-                <tr key={row.name} className="border-b border-hairline last:border-b-0 h-11">
+                <tr
+                  key={row.name}
+                  className={classNames('border-b border-hairline last:border-b-0 h-11', row.code ? 'cursor-pointer hover:bg-subtle' : '')}
+                  onClick={() => row.code && navigate(`/futures?code=${encodeURIComponent(row.code)}`)}
+                >
                   <td className="px-5 text-sm text-ink nowrap">{row.name}</td>
                   <td className="px-2.5 text-label text-ink-2 nowrap">{row.group}</td>
                   <td className="px-2.5 text-sm tnum text-right text-ink nowrap">{fmtNum(row.price)}</td>

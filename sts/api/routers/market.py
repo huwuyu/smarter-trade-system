@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any
 
+import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 
 from sts.api.cache import cached
@@ -40,21 +41,108 @@ def indices(group: str | None = Query(None, description="A股 / 港股 / 美股 
 
 
 @router.get("/market/boards")
-def boards(limit: int = Query(60, ge=1, le=200)) -> dict[str, Any]:
-    """A 股行业板块涨跌（S3 热力图 + 涨跌榜）。"""
-    from sts.data.global_market import board_breadth, load_industry_boards
+def boards(
+    limit: int = Query(60, ge=1, le=200),
+    kind: str = Query("industry", description="industry 行业 / concept 概念（概念不可用时降级为行业）"),
+    with_flow: bool = Query(False, description="是否合并板块主力净流入（失败则 flow_available=false）"),
+) -> dict[str, Any]:
+    """A 股板块涨跌（S3 热力图 + 涨跌榜）。默认行为与改造前一致。"""
+    from sts.services.market_views import boards_failed, boards_view
 
-    result = cached("boards", QUOTE_TTL, load_industry_boards)
-    rows = list(getattr(result, "rows", []) or [])
-    ranked = sorted(rows, key=lambda r: num(r.get("pct")) or 0.0, reverse=True)
+    view = cached(
+        f"market:boards:{kind}:{int(with_flow)}",
+        QUOTE_TTL,
+        lambda: boards_view(kind, with_flow),
+        failed=boards_failed,
+        fail_ttl=10,
+    )
+    ranked = list(view["all"])
     return clean({
         "rows": ranked[:limit],
         "all": ranked,
-        "source": getattr(result, "source", ""),
-        "asof": getattr(result, "asof", ""),
-        "note": getattr(result, "note", ""),
-        "breadth": board_breadth(rows),
+        "source": view["source"],
+        "asof": view["asof"],
+        "note": view["note"],
+        "breadth": view["breadth"],
+        "kind": view["kind"],
+        "requested_kind": view["requested_kind"],
+        "flow_available": view["flow_available"],
     })
+
+
+@router.get("/market/temperature")
+def temperature() -> dict[str, Any]:
+    """市场温度条（RQ-01）：涨跌家数 / 涨跌停 / 两市成交额 / 北向 / 主力。逐项降级。"""
+    from sts.services.market_views import temperature_all_unavailable, temperature_view
+
+    view = cached(
+        "market:temperature",
+        QUOTE_TTL,
+        temperature_view,
+        failed=temperature_all_unavailable,
+        fail_ttl=10,
+    )
+    return clean(view)
+
+
+@router.get("/market/sentiment")
+def sentiment() -> dict[str, Any]:
+    """涨停 / 连板复盘（RQ-03）：整卡降级，失败时 status=unavailable。"""
+    from sts.services.market_views import sentiment_unavailable, sentiment_view
+
+    view = cached(
+        "market:sentiment",
+        QUOTE_TTL,
+        sentiment_view,
+        failed=sentiment_unavailable,
+        fail_ttl=10,
+    )
+    return clean(view)
+
+
+@router.get("/market/index-history")
+def index_history(
+    code: str = Query(..., pattern=r"^(sh|sz)\d{6}$", description="指数代码，如 sh000001"),
+    days: int = Query(250, ge=30, le=1200),
+) -> dict[str, Any]:
+    """指数日K（RQ-02）：腾讯日线 + 指标（MA/MACD/RSI 等），与个股日K 同一结构。"""
+    from sts.core.indicators import calculate_indicators
+    from sts.data.index_bars import fetch_daily
+    from sts.data.market import _normalize_history
+
+    def _load() -> dict[str, Any]:
+        bars = fetch_daily(code, days)
+        if not bars:
+            return {"source": "腾讯", "bars": []}
+        frame = pd.DataFrame(bars)
+        frame["成交额"] = float("nan")  # 腾讯日线不含成交额，留空而非写 0
+        frame["涨跌幅"] = frame["收盘"].pct_change().mul(100).fillna(0.0)
+        frame = calculate_indicators(_normalize_history(frame))
+        frame = frame.tail(days)
+        frame["日期"] = frame["日期"].astype(str)
+        return {"source": "腾讯", "bars": records(frame)}
+
+    return clean(cached(f"market:index-history:{code}:{days}", HISTORY_TTL, _load))
+
+
+@router.get("/market/index-intraday")
+def index_intraday(code: str = Query(..., pattern=r"^(sh|sz)\d{6}$")) -> dict[str, Any]:
+    """指数分时（RQ-02）：当日分钟价 + 昨收，结构与个股分时一致。"""
+    from datetime import date as _date
+
+    from sts.data.index_bars import fetch_daily, fetch_minute, previous_close
+
+    def _load() -> dict[str, Any]:
+        rows = fetch_minute(code)
+        bars = fetch_daily(code, 3)
+        today = _date.today().strftime("%Y-%m-%d")
+        return {
+            "rows": rows,
+            "prev_close": previous_close(bars, today),
+            "source": "腾讯",
+        }
+
+    return clean(cached(f"market:index-intraday:{code}", QUOTE_TTL, _load))
 
 
 @router.get("/market/commodities")

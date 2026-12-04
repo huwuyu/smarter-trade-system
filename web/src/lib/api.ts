@@ -10,6 +10,8 @@ import type {
   Clock,
   CommodityRow,
   FundRow,
+  FuturesAIResponse,
+  FuturesDetailResponse,
   Health,
   IndexRow,
   MarketOverview,
@@ -27,6 +29,8 @@ import type {
   Bar,
   IntradayRow,
   Breadth,
+  SentimentResponse,
+  TemperatureResponse,
 } from '@/types/api'
 
 // meta
@@ -38,7 +42,14 @@ export const api = {
 
   // market
   indices: (group?: string) => getJson<{ rows: IndexRow[]; breadth: Breadth; asof: string }>('/market/indices', { group }),
-  boards: () => getJson<BoardsResponse>('/market/boards'),
+  boards: (kind: 'industry' | 'concept' = 'industry', withFlow = false) =>
+    getJson<BoardsResponse>('/market/boards', { kind, with_flow: withFlow ? 'true' : 'false' }),
+  temperature: () => getJson<TemperatureResponse>('/market/temperature'),
+  sentiment: () => getJson<SentimentResponse>('/market/sentiment'),
+  indexHistory: (code: string, days = 250) =>
+    getJson<{ bars: Bar[]; source: string }>('/market/index-history', { code, days }),
+  indexIntraday: (code: string) =>
+    getJson<{ rows: IntradayRow[]; prev_close: number | null; source: string }>('/market/index-intraday', { code }),
   commodities: (group?: string) => getJson<{ rows: CommodityRow[]; breadth: Breadth }>('/market/commodities', { group }),
   commodityTrend: (codes: string[], days = 20) =>
     getJson<{ trends: Record<string, number[]>; days: number; source: string }>(
@@ -51,6 +62,11 @@ export const api = {
       '/market/index-trend',
       { codes: codes.join(','), days },
     ),
+
+  // futures（期货详情）
+  futuresDetail: (code: string) => getJson<FuturesDetailResponse>(`/futures/${code}/detail`),
+  futuresAI: (code: string, useLlm = true, force = false) =>
+    sendJson<FuturesAIResponse>('POST', `/futures/${code}/ai?use_llm=${useLlm}&force=${force}`, {}),
 
   // stocks
   quote: (symbol: string) => getJson<Quote>(`/stocks/${symbol}/quote`),

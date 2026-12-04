@@ -1,10 +1,13 @@
-/** S2 大盘：指数卡 + 广度条 + 指数走势 + 行业强弱榜。 */
+/** S2 大盘：指数卡 + 市场温度条 + 趋势主图 / 涨停复盘 + 行业强弱榜。 */
 import { api } from '@/lib/api'
 import { useAsync } from '@/hooks/useAsync'
 import { Card, CardHeader, Chip, LoadingRows, Notice, Skeleton } from '@/components/ui'
 import { Sparkline } from '@/components/charts'
 import { classNames, fmtAmount, fmtNum, fmtPct, toneOf } from '@/lib/format'
-import type { Breadth, IndexRow } from '@/types/api'
+import type { IndexRow } from '@/types/api'
+import MarketTemperature from './MarketTemperature'
+import IndexMainChart from './IndexMainChart'
+import SentimentCard from './SentimentCard'
 
 export interface IndexTabProps {
   readonly nonce: number
@@ -68,27 +71,6 @@ function IndexCards({ rows, nonce }: { readonly rows: IndexRow[]; readonly nonce
   )
 }
 
-function BreadthBar({ breadth, label }: { readonly breadth: Breadth; readonly label: string }) {
-  const total = breadth.count || 1
-  const upPct = (breadth.up / total) * 100
-  const downPct = (breadth.down / total) * 100
-  return (
-    <div className="flex items-center gap-3">
-      <span className="text-label text-ink-2 nowrap">{label}</span>
-      <div className="flex-1 flex h-2 rounded-full overflow-hidden bg-sunken">
-        <div className="bg-up" style={{ width: `${upPct}%` }} />
-        <div className="bg-down" style={{ width: `${downPct}%` }} />
-      </div>
-      <span className="text-label tnum nowrap">
-        <span className="text-up">涨 {breadth.up}</span>
-        <span className="text-ink-3 mx-1">/</span>
-        <span className="text-down">跌 {breadth.down}</span>
-        <span className="text-ink-3 ml-2">均 {fmtPct(breadth.avg)}</span>
-      </span>
-    </div>
-  )
-}
-
 export default function IndexTab({ nonce }: IndexTabProps) {
   const overview = useAsync(() => api.overview(), [nonce])
 
@@ -114,13 +96,16 @@ export default function IndexTab({ nonce }: IndexTabProps) {
     <div className="space-y-5">
       <IndexCards rows={indices.slice(0, 6)} nonce={nonce} />
 
-      <Card>
-        <CardHeader title="市场广度" subtitle={`A股指数 ${data.indices_breadth.count} 个 · 行业板块 ${data.boards_breadth.count} 个`} />
-        <div className="space-y-2.5">
-          <BreadthBar breadth={data.indices_breadth} label="A股指数" />
-          <BreadthBar breadth={data.boards_breadth} label="行业板块" />
+      <MarketTemperature nonce={nonce} />
+
+      <div className="grid grid-cols-3 gap-4 items-start">
+        <div className="col-span-2 min-w-0">
+          <IndexMainChart nonce={nonce} />
         </div>
-      </Card>
+        <div className="col-span-1 min-w-0">
+          <SentimentCard nonce={nonce} />
+        </div>
+      </div>
 
       <div className="grid grid-cols-2 gap-4">
         <Card>

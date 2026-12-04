@@ -57,6 +57,8 @@ export interface BoardRow {
   turnover: Nullable<number>
   source: string
   asof: string
+  /** 板块主力净流入（亿元）；资金流不可用时为 null（前端整列隐藏）。 */
+  main_net?: Nullable<number>
 }
 
 export interface BoardsResponse {
@@ -66,6 +68,50 @@ export interface BoardsResponse {
   asof: string
   note: string
   breadth: Breadth
+  /** 实际生效口径：概念不可用时服务端降级为 industry。 */
+  kind?: 'industry' | 'concept'
+  requested_kind?: 'industry' | 'concept'
+  flow_available?: boolean
+}
+
+export type ItemStatus = 'ok' | 'unavailable' | 'empty'
+
+export interface ViewItem<T> {
+  value: T | null
+  status: ItemStatus
+  reason: string
+  unit: string
+}
+
+export interface TemperatureResponse {
+  as_of: string
+  source: string
+  items: {
+    advance_decline: ViewItem<{ up: number; down: number }>
+    limit: ViewItem<{ limit_up: number; limit_down: number }>
+    turnover: ViewItem<number>
+    northbound: ViewItem<number>
+    main_net: ViewItem<number>
+  }
+}
+
+export interface SentimentMetrics {
+  limit_up: number
+  gem20_count: number
+  blast_count: number
+  max_board: number
+  blast_rate: Nullable<number>
+  ladder: { '1板': number; '2板': number; '3板+': number }
+}
+
+export interface SentimentResponse {
+  as_of: string
+  source: string
+  trade_date: string
+  status: ItemStatus | 'unavailable'
+  reason: string
+  metrics: SentimentMetrics | null
+  scope: string
 }
 
 export interface CommodityRow {
@@ -455,4 +501,98 @@ export interface FundRow {
   pnl_pct: Nullable<number>
   watched: boolean
   note: string
+}
+
+// ---------------------------------------------------------------------------
+// 期货详情（/api/futures/*）。外盘无成交量 / 持仓量 / 成交额，统一为 null，前端显示「—」。
+// ---------------------------------------------------------------------------
+export interface FuturesMeta {
+  code: string
+  name: string
+  group: string
+  kind: 'nf' | 'hf'
+}
+
+export interface FuturesQuote {
+  ok: boolean
+  price: number | null
+  prev: number | null
+  open: number | null
+  high: number | null
+  low: number | null
+  volume: number | null
+  position: number | null
+  asof: string
+}
+
+export interface FuturesLocal {
+  enough: boolean
+  bars: number
+  ma5?: number | null
+  ma20?: number | null
+  macd?: number | null
+  dif?: number | null
+  dea?: number | null
+  rsi14?: number | null
+  atr_pct?: number | null
+  pos20?: number | null
+  range_pct?: number | null
+  oi_change_pct?: number | null
+  close?: number | null
+  prev_close?: number | null
+  date?: string
+}
+
+export interface FuturesRule {
+  item: string
+  view: string
+  basis: string
+}
+
+/** 与 Bar 字段一致；外盘的成交量、成交额为 null（CandleChart 不读取成交额）。 */
+export interface FuturesBar {
+  日期: string
+  开盘: number
+  收盘: number
+  最高: number
+  最低: number
+  成交量: number | null
+  成交额: number | null
+  涨跌幅: number | null
+  MA5: number | null
+  MA20: number | null
+  DIF: number | null
+  DEA: number | null
+  MACD: number | null
+}
+
+export interface FuturesMinute {
+  time: string
+  price: number
+  avg: number | null
+  volume: number | null
+  cum_volume: number | null
+}
+
+export interface FuturesDetailResponse {
+  meta: FuturesMeta
+  quote: FuturesQuote
+  local: FuturesLocal
+  rules: FuturesRule[]
+  warnings: string[]
+  bars: FuturesBar[]
+  intraday: FuturesMinute[]
+}
+
+export interface FuturesAIResponse {
+  code: string
+  name: string
+  asof: string
+  disclaimer: string
+  data_source: string
+  engine: string
+  source: string
+  model: string
+  fallback_reason: string[]
+  markdown: string
 }

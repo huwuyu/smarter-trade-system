@@ -100,6 +100,7 @@ def create_app() -> FastAPI:
     from sts.api.routers import (
         accounts,
         funds,
+        futures,
         market,
         meta,
         monitor,
@@ -141,6 +142,7 @@ def create_app() -> FastAPI:
         accounts.router,
         trades.router,
         funds.router,
+        futures.router,
         screener.router,
         monitor.router,
         settings.router,

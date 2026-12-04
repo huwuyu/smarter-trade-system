@@ -10,6 +10,7 @@ import MarketPage from '@/pages/MarketPage'
 import WatchlistPage from '@/pages/WatchlistPage'
 import TradesPage from '@/pages/TradesPage'
 import ChartPage from '@/pages/ChartPage'
+import FuturesDetailPage from '@/pages/FuturesDetailPage'
 import MonitorPage from '@/pages/MonitorPage'
 import SettingsPage from '@/pages/SettingsPage'
 
@@ -45,6 +46,7 @@ export default function App() {
       <Route path="/watchlist" element={<WatchlistPage />} />
       <Route path="/trades" element={<TradesPage />} />
       <Route path="/chart" element={<ChartPage />} />
+      <Route path="/futures" element={<FuturesDetailPage />} />
       <Route path="/monitor" element={<MonitorPage />} />
       <Route path="/settings" element={<SettingsPage />} />
       {/* 旧路径兼容 */}
