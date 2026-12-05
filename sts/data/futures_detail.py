@@ -335,7 +335,14 @@ def to_chart_bars(bars: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def build_detail(code: str, meta: Dict[str, str], bars: List[Dict[str, Any]], quote: Dict[str, Any]) -> Dict[str, Any]:
+def build_detail(
+    code: str,
+    meta: Dict[str, str],
+    bars: List[Dict[str, Any]],
+    quote: Dict[str, Any],
+    lookback: int = 250,
+) -> Dict[str, Any]:
+    """构造详情数据。lookback 只截取返回给前端的 K 线窗口，本地指标始终用全量 bars 计算。"""
     local = compute_local(bars, quote)
     warnings: List[str] = []
     if not local.get("enough"):
@@ -348,7 +355,7 @@ def build_detail(code: str, meta: Dict[str, str], bars: List[Dict[str, Any]], qu
         "local": local,
         "rules": rule_conclusions(local),
         "warnings": warnings,
-        "bars": to_chart_bars(bars)[-250:],
+        "bars": to_chart_bars(bars)[-lookback:],
     }
 
 

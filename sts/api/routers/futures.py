@@ -30,7 +30,7 @@ def _resolve(code: str) -> dict[str, str]:
     return meta
 
 
-def _load_detail(meta: dict[str, str]) -> dict[str, Any]:
+def _load_detail(meta: dict[str, str], lookback: int = 250) -> dict[str, Any]:
     from sts.data import futures_detail as fd
     from sts.data.global_market import _get_text
 
@@ -43,14 +43,17 @@ def _load_detail(meta: dict[str, str]) -> dict[str, Any]:
         bars = fd.parse_daily(daily_text, kind)
     except Exception:  # noqa: BLE001 - 日 K 失败降级为空，报价仍可显示
         bars = []
-    return fd.build_detail(code, meta, bars, quote)
+    return fd.build_detail(code, meta, bars, quote, lookback=lookback)
 
 
 @router.get("/futures/{code}/detail")
-def futures_detail(code: str) -> dict[str, Any]:
-    """期货详情一次性数据（报价条 + 日 K + 本地指标 + 本地规则）。"""
+def futures_detail(code: str, lookback: int = Query(250, ge=60, le=1200)) -> dict[str, Any]:
+    """期货详情一次性数据（报价条 + 日 K + 本地指标 + 本地规则）。
+
+    lookback 控制返回给前端的 K 线根数；切周 K / 月 K 时传 1200 保证均线算得出来。
+    """
     meta = _resolve(code)
-    detail = cached(f"futures-detail:{code}", QUOTE_TTL, lambda: _load_detail(meta))
+    detail = cached(f"futures-detail:{code}:{lookback}", QUOTE_TTL, lambda: _load_detail(meta, lookback))
     intra = cached(f"futures-intraday:{code}", QUOTE_TTL, lambda: _load_intraday(meta))
     return clean({**detail, "intraday": intra})
 

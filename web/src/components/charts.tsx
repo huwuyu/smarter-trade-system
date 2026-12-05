@@ -197,7 +197,11 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
     )
   }
 
-  const axisW = 52
+  const highs = view.map((bar) => bar.最高)
+  const lows = view.map((bar) => bar.最低)
+  // 轴宽按刻度字符数算：期货价格 8–9 位（112330.00）在固定 52px 里会溢出画布。
+  const axisChars = Math.max(7, fmtPrice(Math.max(...highs.map(Math.abs))).length)
+  const axisW = Math.max(52, axisChars * 6 + 10)
   const padTop = 22
   const axisH = 18
   const gap = 12
@@ -205,9 +209,6 @@ export function CandleChart({ bars, height = 340, showVolume = true, dateFormat 
   const volH = showVolume ? Math.max(26, Math.round(height * 0.12)) : 0
   const macdH = hasMacd ? Math.max(34, Math.round(height * 0.16)) : 0
   const priceH = Math.max(90, height - padTop - volH - macdH - axisH - gap * (hasMacd ? 2 : 1))
-
-  const highs = view.map((bar) => bar.最高)
-  const lows = view.map((bar) => bar.最低)
   const max = Math.max(...highs)
   const min = Math.min(...lows)
   const span = max - min || 1
@@ -444,6 +445,10 @@ export interface IntradayChartProps {
   readonly flow?: IntradayFlowRow[] | null
   /** day = 单日分时；five = 五日连续分时 */
   readonly mode?: 'day' | 'five'
+  /** 副图集合；不传则用股票默认的三个。上游没有的能力不要留空格子。 */
+  readonly subs?: IntradaySub[]
+  /** 时间轴：fixed = 股票交易时段；auto = 按首末时刻等距（期货夜盘等非标准时段）。 */
+  readonly timeAxis?: 'fixed' | 'auto'
 }
 
 const SUB_OPTIONS: IntradaySub[] = ['MACDFS', '大单净量', '分时量']
@@ -469,7 +474,15 @@ function fmtWan(value: number | null | undefined): string {
   return value.toFixed(0)
 }
 
-const dayOf = (value: string) => String(value || '').slice(0, 10)
+/**
+ * 取日期部分。上游时间格式不统一：股票是 `2026-12-04 09:30:00`，
+ * 期货分时是裸 `21:00`。裸时刻没有日期概念，返回空串让所有行归到同一天，
+ * 否则每行都被判成新的一天、整张图被当成五日模式渲染。
+ */
+const dayOf = (value: string) => {
+  const head = String(value || '').slice(0, 10)
+  return /^\d{4}-\d{2}-\d{2}$/.test(head) ? head : ''
+}
 
 /**
  * 分时：与日线图同一套版式（主图 + 三个副图 + 共享时间轴）。
@@ -478,20 +491,40 @@ const dayOf = (value: string) => String(value || '').slice(0, 10)
  * maxDev 取「最大涨幅」与「最大跌幅」绝对值的较大者，所以涨得多的那天上界
  * 就是最高价、跌得多的那天下界就是最低价，标出来的价格与右边百分比严格对应。
  */
-export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode = 'day' }: IntradayChartProps) {
+export function IntradayChart({
+  rows,
+  prevClose,
+  height = 560,
+  flow = null,
+  mode = 'day',
+  subs: subOptions = ['MACDFS', '大单净量', '分时量'],
+  timeAxis = 'fixed',
+}: IntradayChartProps) {
   const { ref, width } = useWidth()
   const view = useMemo(() => rows.filter((row) => isNum(row.价格)), [rows])
-  const [subs, setSubs] = useState<IntradaySub[]>(['MACDFS', '大单净量', '分时量'])
+  const [subs, setSubs] = useState<IntradaySub[]>(subOptions)
+  // 站内从国内合约切到外盘时组件不会卸载，副图集合要跟着 prop 走，否则数量对不上。
+  const subKey = subOptions.join(',')
+  useEffect(() => {
+    setSubs(subKey.split(',') as IntradaySub[])
+  }, [subKey])
+  const subCount = Math.max(1, subs.length)
 
   const legendH = 20
   const axisH = 18
   const gap = 12
   const mainTop = legendH + 6
-  const mainH = Math.max(150, Math.round(height * 0.42))
-  const subH = Math.max(58, Math.round((height - mainTop - axisH - mainH - gap * 4) / 3))
-  const totalH = mainTop + mainH + gap + (subH + gap) * 3 + axisH
+  // 副图少时不能让单个副图吃掉主图空间：封顶后把余量还给主图，总高不变。
+  const subH = Math.min(120, Math.max(58, Math.round((height - mainTop - axisH - Math.round(height * 0.42) - gap * (subCount + 1)) / subCount)))
+  const mainH = Math.max(150, height - mainTop - axisH - gap * (subCount + 1) - subH * subCount)
+  const totalH = mainTop + mainH + gap + (subH + gap) * subCount + axisH
 
-  const leftW = 52
+  // 轴宽按刻度字符数算：期货价格 8–9 位（94220.00）在固定 52px 里会被裁掉首位。
+  const axisChars = useMemo(() => {
+    const peak = view.reduce((m, row) => Math.max(m, Math.abs(row.价格)), 0)
+    return Math.max(7, fmtPrice(peak).length)
+  }, [view])
+  const leftW = Math.max(52, axisChars * 6 + 10)
   const rightW = 58
   const plotW = Math.max(160, width - leftW - rightW)
 
@@ -518,7 +551,8 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
   const y = (value: number) => mainTop + ((topValue - value) / span) * mainH
   const subTop = (index: number) => mainBottom + gap + index * (subH + gap)
 
-  // 均价：五日模式每个交易日重置累计，否则跨日均价会把线拉平
+  // 均价：优先用上游直接给的（新浪期货的 avg 按整个时段累计，比窗口内重算准）；
+  // 没有时才按成交量自行加权——外盘期货无量，自算会退化成与价格线重合的假均价。
   const vwap: number[] = []
   let amount = 0
   let volume = 0
@@ -531,7 +565,7 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
     const size = isNum(row.成交量) ? (row.成交量 as number) : 0
     amount += row.价格 * size
     volume += size
-    vwap[index] = volume > 0 ? amount / volume : row.价格
+    vwap[index] = isNum(row.均价) ? (row.均价 as number) : volume > 0 ? amount / volume : row.价格
   })
 
   const points = view.map((row, index) => `${x(index)},${y(row.价格)}`).join(' ')
@@ -588,12 +622,33 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
   const netValues = netSeries.filter((value): value is number => value !== null)
 
   const maxVol = Math.max(...view.map((row) => (isNum(row.成交量) ? (row.成交量 as number) : 0)), 1)
+  // 上游没有分时成交量时（外盘期货），画一排 0 高柱子等于假装有数据，改为不可用态。
+  const hasVolume = view.some((row) => isNum(row.成交量))
+  // 「现手/额」取最后一个有成交的点：收盘那根成交量恒为 0，直接用末行会误导成「现手:0手」。
+  const lastTraded =
+    [...view].reverse().find((row) => isNum(row.成交量) && (row.成交量 as number) > 0) ?? view[view.length - 1]
 
   const timeTicks = ['09:30', '10:30', '11:30', '13:30', '14:30', '15:00']
   const tickIndex = (label: string) => {
     const found = view.findIndex((row) => clock(row.时间) >= label)
     return found < 0 ? view.length - 1 : found
   }
+  // auto：时段由数据决定（期货夜盘 21:00–02:30 等），等距取 6 档；
+  // 用固定交易时段做字符串比较会把标签全堆到第一个点上。
+  const autoTicks = useMemo(() => {
+    if (timeAxis !== 'auto' || view.length === 0) return []
+    const count = Math.min(6, view.length)
+    const stepIdx = view.length > 1 ? (view.length - 1) / (count - 1) : 0
+    const seen = new Set<number>()
+    const out: { label: string; index: number }[] = []
+    for (let i = 0; i < count; i += 1) {
+      const index = Math.round(i * stepIdx)
+      if (seen.has(index)) continue
+      seen.add(index)
+      out.push({ label: clock(view[index].时间), index })
+    }
+    return out
+  }, [timeAxis, view])
 
   const lastRow = view[view.length - 1]
   const lastPct = lastRow ? (lastRow.价格 / base - 1) * 100 : 0
@@ -775,54 +830,81 @@ export function IntradayChart({ rows, prevClose, height = 560, flow = null, mode
                   ) : null}
 
                   {kind === '分时量' ? (
-                    <g>
-                      <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
-                        分时量 量:{fmtWan(lastRow && isNum(lastRow.累计量) ? (lastRow.累计量 as number) : null)}手 现手:
-                        {lastRow && isNum(lastRow.成交量) ? Math.round(lastRow.成交量 as number) : '--'}手 额:
-                        {fmtWan(lastRow && isNum(lastRow.成交量) ? lastRow.价格 * (lastRow.成交量 as number) * 100 : null)}元
-                      </text>
-                      {view.map((row, index) => {
-                        const size = isNum(row.成交量) ? (row.成交量 as number) : 0
-                        const barH = (size / maxVol) * (drawBottom - drawTop - 2)
-                        const previous = index > 0 ? view[index - 1].价格 : row.价格
-                        return (
-                          <rect
-                            key={`vol-${index}`}
-                            x={x(index) - Math.max(1, step * 0.3)}
-                            y={drawBottom - barH}
-                            width={Math.max(1, step * 0.6)}
-                            height={Math.max(0.5, barH)}
-                            style={{ fill: row.价格 >= previous ? C.up : C.down }}
-                            opacity={0.55}
-                          />
-                        )
-                      })}
-                    </g>
+                    hasVolume ? (
+                      <g>
+                        <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
+                          分时量（单分钟） 现手:
+                          {lastTraded && isNum(lastTraded.成交量) ? Math.round(lastTraded.成交量 as number) : '--'}手 额:
+                          {fmtWan(lastTraded && isNum(lastTraded.成交量) ? lastTraded.价格 * (lastTraded.成交量 as number) * 100 : null)}元
+                        </text>
+                        {view.map((row, index) => {
+                          const size = isNum(row.成交量) ? (row.成交量 as number) : 0
+                          const barH = (size / maxVol) * (drawBottom - drawTop - 2)
+                          const previous = index > 0 ? view[index - 1].价格 : row.价格
+                          return (
+                            <rect
+                              key={`vol-${index}`}
+                              x={x(index) - Math.max(1, step * 0.3)}
+                              y={drawBottom - barH}
+                              width={Math.max(1, step * 0.6)}
+                              height={Math.max(0.5, barH)}
+                              style={{ fill: row.价格 >= previous ? C.up : C.down }}
+                              opacity={0.55}
+                            />
+                          )
+                        })}
+                      </g>
+                    ) : (
+                      <g>
+                        <text x={leftW + SELECT_W + 6} y={paneY + 11} fontSize={9} style={{ fill: C.axis }} fontFamily={MONO}>
+                          分时量（单分钟） 现手:-- 额:--元
+                        </text>
+                        <text x={leftW + plotW / 2} y={paneY + subH / 2 + 8} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO} textAnchor="middle">
+                          成交量数据不可用（上游未返回）
+                        </text>
+                      </g>
+                    )
                   ) : null}
                 </g>
               )
             })}
 
-            {/* 时间轴：单日按时刻，五日按交易日 */}
-            {multi
-              ? dayStarts.map((index) => (
-                  <text
-                    key={`day-${index}`}
-                    x={x(index)}
-                    y={totalH - 5}
-                    fontSize={10}
-                    style={{ fill: C.axis }}
-                    fontFamily={MONO}
-                    textAnchor={index === 0 ? 'start' : 'middle'}
-                  >
-                    {dayOf(view[index].时间).slice(5)}
-                  </text>
-                ))
-              : timeTicks.map((label) => (
-                  <text key={label} x={x(tickIndex(label))} y={totalH - 5} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO} textAnchor="middle">
-                    {label}
-                  </text>
-                ))}
+            {/* 时间轴：五日按交易日，其余按时刻（auto 时由数据决定档位） */}
+            {multi ? (
+              dayStarts.map((index) => (
+                <text
+                  key={`day-${index}`}
+                  x={x(index)}
+                  y={totalH - 5}
+                  fontSize={10}
+                  style={{ fill: C.axis }}
+                  fontFamily={MONO}
+                  textAnchor={index === 0 ? 'start' : 'middle'}
+                >
+                  {dayOf(view[index].时间).slice(5)}
+                </text>
+              ))
+            ) : autoTicks.length > 0 ? (
+              autoTicks.map((tick) => (
+                <text
+                  key={`auto-${tick.index}`}
+                  x={x(tick.index)}
+                  y={totalH - 5}
+                  fontSize={10}
+                  style={{ fill: C.axis }}
+                  fontFamily={MONO}
+                  textAnchor={tick.index === 0 ? 'start' : tick.index === view.length - 1 ? 'end' : 'middle'}
+                >
+                  {tick.label}
+                </text>
+              ))
+            ) : (
+              timeTicks.map((label) => (
+                <text key={label} x={x(tickIndex(label))} y={totalH - 5} fontSize={10} style={{ fill: C.axis }} fontFamily={MONO} textAnchor="middle">
+                  {label}
+                </text>
+              ))
+            )}
           </svg>
 
           {/* 每个副图的指标选择器：贴在自己那一格的上沿 */}
@@ -944,25 +1026,86 @@ export interface SparklineProps {
   readonly baseline?: number | null
 }
 
+/**
+ * 迷你走势图：信息密度增强版。
+ * 在原有折线 + 末点基础上，补上面积填充、昨收基准线（baseline）、
+ * 最高/最低点标记与 hover 数值提示，解决「缺乏细节」的观感。
+ * 颜色仍走 CSS token（--up / --down），切主题自动跟随。
+ */
 export function Sparkline({ values, width = 96, height = 28, tone = 'flat', baseline }: SparklineProps) {
-  if (values.length < 2) return <span className="text-label text-ink-3">—</span>
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  if (values.length < 2) {
+    // 与有数据图形同宽的空占位，保证「20日走势」列在各分组等宽对齐。
+    return (
+      <span className="text-label text-ink-3 inline-flex items-center justify-center" style={{ width, height }}>
+        —
+      </span>
+    )
+  }
   const max = Math.max(...values)
   const min = Math.min(...values)
   const span = max - min || 1
-  const step = width / (values.length - 1)
-  const points = values.map((value, index) => `${index * step},${height - ((value - min) / span) * (height - 4) - 2}`).join(' ')
+  const padX = 2
+  const padY = 3
+  const plotW = width - padX * 2
+  const plotH = height - padY * 2
+  const x = (index: number) => padX + (index / (values.length - 1)) * plotW
+  const y = (value: number) => padY + (1 - (value - min) / span) * plotH
+  const linePath = values.map((value, index) => `${index === 0 ? 'M' : 'L'}${x(index).toFixed(1)},${y(value).toFixed(1)}`).join(' ')
+  const areaPath = `${linePath} L${x(values.length - 1).toFixed(1)},${(height - padY).toFixed(1)} L${x(0).toFixed(1)},${(height - padY).toFixed(1)} Z`
   const color = tone === 'up' ? C.up : tone === 'down' ? C.down : C.muted
-  const baseY = isNum(baseline) ? height - (((baseline as number) - min) / span) * (height - 4) - 2 : null
-  const lastY = points.slice(points.lastIndexOf(' ') + 1).split(',')[1]
+  const softColor = tone === 'up' ? C.upSoft : tone === 'down' ? C.downSoft : 'rgb(var(--surface-container))'
+  const gradientId = `spark-fill-${tone}-${width}-${values.length}`
+  const baseY = isNum(baseline) ? y(baseline as number) : null
+  const maxIdx = values.indexOf(max)
+  const minIdx = values.indexOf(min)
+  const lastIdx = values.length - 1
+  const activeIdx = hoverIdx !== null ? hoverIdx : null
 
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      {baseY !== null ? (
-        <line x1={0} x2={width} y1={baseY} y2={baseY} style={{ stroke: C.hairlineStrong }} strokeWidth={0.75} strokeDasharray="2 2" />
+    <span className="relative inline-flex items-center justify-center" style={{ width, height }}>
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        className="cursor-crosshair"
+        onMouseMove={(event) => {
+          const rect = event.currentTarget.getBoundingClientRect()
+          const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width))
+          setHoverIdx(Math.round(ratio * lastIdx))
+        }}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
+        <defs>
+          <linearGradient id={gradientId} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" style={{ stopColor: softColor }} stopOpacity={0.45} />
+            <stop offset="100%" style={{ stopColor: softColor }} stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        {baseY !== null ? (
+          <line x1={padX} x2={width - padX} y1={baseY} y2={baseY} style={{ stroke: C.hairlineStrong }} strokeWidth={0.75} strokeDasharray="2 2" />
+        ) : null}
+        <path d={areaPath} fill={`url(#${gradientId})`} />
+        <path d={linePath} fill="none" style={{ stroke: color }} strokeWidth={1.3} strokeLinejoin="round" strokeLinecap="round" />
+        <circle cx={x(maxIdx)} cy={y(max)} r={1.5} style={{ fill: color }} />
+        <circle cx={x(minIdx)} cy={y(min)} r={1.5} style={{ fill: color }} />
+        <circle cx={x(lastIdx)} cy={y(values[lastIdx])} r={2} style={{ fill: color }} />
+        {activeIdx !== null ? (
+          <>
+            <line x1={x(activeIdx)} x2={x(activeIdx)} y1={padY} y2={height - padY} style={{ stroke: C.hairlineStrong }} strokeWidth={0.75} strokeDasharray="2 2" />
+            <circle cx={x(activeIdx)} cy={y(values[activeIdx])} r={2.4} style={{ fill: color }} />
+          </>
+        ) : null}
+      </svg>
+      {activeIdx !== null ? (
+        <span
+          className="absolute -top-6 left-1/2 -translate-x-1/2 whitespace-nowrap rounded bg-card px-1.5 py-0.5 text-label text-ink shadow-sm pointer-events-none z-10"
+          style={{ fontSize: 10 }}
+        >
+          {`${activeIdx === lastIdx ? '今日' : `前 ${lastIdx - activeIdx} 日`} ${values[activeIdx].toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+        </span>
       ) : null}
-      <polyline points={points} fill="none" style={{ stroke: color }} strokeWidth={1.2} />
-      <circle cx={width} cy={Number(lastY)} r={1.6} style={{ fill: color }} />
-    </svg>
+    </span>
   )
 }
 

@@ -254,13 +254,38 @@ def load_indices() -> List[Dict[str, Any]]:
 INDEX_TREND_DAYS = 20
 INDEX_TREND_TTL_SECONDS = 300
 
+#: 美股指数：实时代码 → (腾讯带点日线代码, 新浪美股日线代码)。
+_US_TREND_CODES = {
+    "usDJI": ("us.DJI", ".DJI"), "usIXIC": ("us.IXIC", ".IXIC"),
+    "usINX": ("us.INX", ".INX"), "usNDX": ("us.NDX", ".NDX"),
+}
+#: 新浪实时 int_* 代码 → 新浪全球指数日线 symbol（gi.finance.sina.com.cn/hq/daily）。
+_SINA_TREND_CODES = {
+    "int_ftse": "UKX", "int_dax30": "DAX", "int_nikkei": "NKY",
+}
+#: 腾讯港股代码 → 新浪港股指数日线 symbol（akshare 封装）。
+_HK_TREND_CODES = {
+    "hkHSI": "HSI", "hkHSCEI": "HSCEI", "hkHSTECH": "HSTECH",
+}
+_SINA_GLOBAL_DAILY = "https://gi.finance.sina.com.cn/hq/daily"
+_SINA_US_DAILY = (
+    "https://stock.finance.sina.com.cn/usstock/api/jsonp.php/"
+    "var%20_a=/US_MinKService.getDailyK"
+)
 
-@st.cache_data(ttl=INDEX_TREND_TTL_SECONDS, show_spinner=False)
-def load_index_trend(code: str, days: int = INDEX_TREND_DAYS) -> List[float]:
-    """指数最近 ``days`` 个交易日的收盘价序列（腾讯日线）。
 
-    失败返回空列表：指数卡缺 sparkline 不影响点位、涨跌与成交额展示。
-    """
+def _clean_closes(values: List[float], days: int) -> List[float]:
+    """截取最近 ``days`` 个交易日，并剔除相邻偏差超过 50% 的脏数据。"""
+    out: List[float] = []
+    for value in values[-days:]:
+        if out and (value > out[-1] * 1.5 or value < out[-1] * 0.5):
+            continue
+        out.append(value)
+    return out
+
+
+def _tencent_daily(code: str, days: int) -> List[float]:
+    """腾讯日线收盘价：``code`` 需为带点形式（如 ``us.DJI``）。"""
     def _call() -> List[float]:
         resp = requests.get(
             "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
@@ -272,10 +297,97 @@ def load_index_trend(code: str, days: int = INDEX_TREND_DAYS) -> List[float]:
         rows = node.get("qfqday") or node.get("day") or []
         return [float(r[2]) for r in rows if len(r) > 2 and r[2]]
 
-    try:
-        return _call_with_retries(_call, attempts=2) or []
-    except Exception:  # noqa: BLE001 - 网络失败降级为空走势
-        return []
+    return _clean_closes(_call_with_retries(_call, attempts=2) or [], days)
+
+
+def _sina_global_daily(symbol: str, days: int) -> List[float]:
+    """新浪全球指数日线：欧洲 / 日本走这里（腾讯不支持 int_* 日线）。"""
+    def _call() -> List[float]:
+        resp = requests.get(
+            _SINA_GLOBAL_DAILY,
+            params={"symbol": symbol, "num": days},
+            timeout=8,
+            headers=_HEADERS,
+        )
+        payload = resp.json().get("result") or {}
+        rows = payload.get("data") or []
+        return [float(row["c"]) for row in rows if row.get("c")]
+
+    return _clean_closes(_call_with_retries(_call, attempts=2) or [], days)
+
+
+def _sina_us_daily(symbol: str, days: int) -> List[float]:
+    """新浪美股指数日线：腾讯异常时的备用源。"""
+    def _call() -> List[float]:
+        resp = requests.get(_SINA_US_DAILY, params={"symbol": symbol},
+                            timeout=8, headers=_HEADERS)
+        text = resp.text
+        start, end = text.find("("), text.rfind(")")
+        if start < 0 or end <= start:
+            return []
+        rows = json.loads(text[start + 1:end])
+        return [float(row["c"]) for row in rows if row.get("c")]
+
+    return _clean_closes(_call_with_retries(_call, attempts=2) or [], days)
+
+
+def _sina_zh_daily(code: str, days: int) -> List[float]:
+    """新浪 A 股指数日线（akshare 封装）：腾讯异常时的备用源。"""
+    def _call() -> List[float]:
+        import akshare as ak  # 延迟导入：项目已依赖，但网络异常时不影响其他分支
+        df = _call_with_timeout(ak.index_zh_daily_sina, 12.0, symbol=code)
+        if df is None or len(df) == 0:
+            return []
+        return [float(value) for value in df["close"].tolist() if value]
+
+    return _clean_closes(_call() or [], days)
+
+
+def _sina_hk_daily(symbol: str, days: int) -> List[float]:
+    """新浪港股指数日线（akshare 封装）：腾讯异常时的备用源。"""
+    def _call() -> List[float]:
+        import akshare as ak
+        df = _call_with_timeout(ak.index_hk_daily_sina, 12.0, symbol=symbol)
+        if df is None or len(df) == 0:
+            return []
+        return [float(value) for value in df["close"].tolist() if value]
+
+    return _clean_closes(_call() or [], days)
+
+
+@st.cache_data(ttl=INDEX_TREND_TTL_SECONDS, show_spinner=False)
+def load_index_trend(code: str, days: int = INDEX_TREND_DAYS) -> List[float]:
+    """指数最近 ``days`` 个交易日的收盘价序列。
+
+    按代码路由到可用数据源（主源失败自动降级）：
+    - A股：腾讯日线 → 新浪 A 股日线；
+    - 港股：腾讯日线 → 新浪港股指数日线；
+    - 美股：腾讯带点代码（``usDJI`` → ``us.DJI``）→ 新浪 ``.DJI``；
+    - 欧洲 / 日本：新浪全球指数日线（``int_ftse`` → ``UKX``）。
+
+    失败返回空列表：指数卡缺 sparkline 不影响点位、涨跌与成交额展示。
+    """
+    def _try(fn, *args) -> List[float]:
+        try:
+            return fn(*args)
+        except Exception:  # noqa: BLE001 - 单源失败继续降级
+            return []
+
+    if code in _SINA_TREND_CODES:
+        return _try(_sina_global_daily, _SINA_TREND_CODES[code], days)
+    if code in _US_TREND_CODES:
+        tencent_code, sina_code = _US_TREND_CODES[code]
+        values = _try(_tencent_daily, tencent_code, days)
+        return values if len(values) >= 2 else _try(_sina_us_daily, sina_code, days)
+    values = _try(_tencent_daily, code, days)
+    if len(values) >= 2:
+        return values
+    # 腾讯偶发 WAF 限流：A 股 / 港股走新浪备用。
+    if code.startswith(("sh", "sz")):
+        return _try(_sina_zh_daily, code, days)
+    if code in _HK_TREND_CODES:
+        return _try(_sina_hk_daily, _HK_TREND_CODES[code], days)
+    return values
 
 
 # ---------------------------------------------------------------------------

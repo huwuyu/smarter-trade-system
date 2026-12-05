@@ -9,6 +9,7 @@ import type {
   CashResponse,
   Clock,
   CommodityRow,
+  GlobalStatusResponse,
   FundRow,
   FuturesAIResponse,
   FuturesDetailResponse,
@@ -37,6 +38,7 @@ import type {
 export const api = {
   health: () => getJson<Health>('/health'),
   clock: () => getJson<Clock>('/clock'),
+  globalStatus: () => getJson<GlobalStatusResponse>('/market/global-status'),
   search: (q: string) => getJson<{ items: SearchItem[] }>('/search', { q }),
   refresh: () => sendJson<{ ok: boolean }>('POST', '/market/refresh'),
 
@@ -64,7 +66,8 @@ export const api = {
     ),
 
   // futures（期货详情）
-  futuresDetail: (code: string) => getJson<FuturesDetailResponse>(`/futures/${code}/detail`),
+  futuresDetail: (code: string, lookback = 250) =>
+    getJson<FuturesDetailResponse>(`/futures/${code}/detail`, { lookback }),
   futuresAI: (code: string, useLlm = true, force = false) =>
     sendJson<FuturesAIResponse>('POST', `/futures/${code}/ai?use_llm=${useLlm}&force=${force}`, {}),
 

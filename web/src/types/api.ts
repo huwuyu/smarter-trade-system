@@ -15,6 +15,25 @@ export interface Clock {
   label: string
 }
 
+/** 全球行情：单个市场的交易时段状态与缓存过期时间。 */
+export interface GlobalMarketStatus {
+  phase: '交易中' | '午休' | '盘前' | '已收盘' | '休市'
+  local_time: string
+  trading_day: string
+  expiry: number
+  timezone: string
+  note: string
+  next_refresh_in: number
+}
+
+export interface GlobalStatusResponse {
+  markets: Record<string, GlobalMarketStatus>
+  active_groups: string[]
+  any_open: boolean
+  next_refresh_in: number
+  now: string
+}
+
 export interface SearchItem {
   label: string
   code: string
@@ -185,8 +204,12 @@ export interface Bar {
 export interface IntradayRow {
   时间: string
   价格: number
-  累计量: number
-  成交量: number
+  /** 累计成交量；上游不提供时（如外盘期货）为 null。 */
+  累计量: number | null
+  /** 该分钟成交量；上游不提供时（如外盘期货）为 null。 */
+  成交量: number | null
+  /** 上游直接给出的均价（如新浪期货）；缺省时组件按成交量自行加权。 */
+  均价?: number | null
 }
 
 export interface IntradayFlowRow {

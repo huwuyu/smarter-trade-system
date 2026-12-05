@@ -4,7 +4,8 @@
  * 对标个股详情 ChartPage 的行情 tab，差异见 docs/期货详情页-需求说明与UI稿-2026-12-03.md：
  * - 无持仓 tab、无「记一笔」「加入自选」；
  * - 外盘无成交量 / 持仓量 / 成交额，统一显示「—」，不伪造；
- * - 外盘分时无成交量，无法画均价，改用价格线（国内仍用 IntradayChart）。
+ * - 分时图与股票共用 IntradayChart：均价取上游 avg（外盘无成交量，自算会退化成价格线），
+ *   时间轴按数据首末时刻生成（期货夜盘不是 09:30–15:00），副图只放上游真有的能力。
  */
 import { useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
@@ -42,6 +43,13 @@ export default function FuturesDetailPage() {
     () => (code ? api.futuresDetail(code) : Promise.resolve(null)),
     [code, nonce],
     { enabled: Boolean(code) },
+  )
+  // 周K / 月K 需要更长的日线窗口：250 根聚合成月线只有 13~14 个月，算不出 MA20。
+  // 照抄个股详情 ChartPage 的做法，只在切到这两个周期时才请求。
+  const longDetail = useAsync(
+    () => (code ? api.futuresDetail(code, 1200) : Promise.resolve(null)),
+    [code, nonce],
+    { enabled: Boolean(code) && (period === 'week' || period === 'month') },
   )
 
   if (!code) {
@@ -156,7 +164,7 @@ export default function FuturesDetailPage() {
                   </div>
                 </div>
                 <div className="px-2 pb-3">
-                  <ChartArea data={data} period={period} />
+                  <ChartArea data={data} period={period} longBars={longDetail.data?.bars ?? null} />
                 </div>
               </Card>
 
@@ -205,63 +213,47 @@ function IndicatorRow({ label, value }: { readonly label: string; readonly value
   )
 }
 
-function ChartArea({ data, period }: { readonly data: FuturesDetailResponse; readonly period: Period }) {
+function ChartArea({
+  data,
+  period,
+  longBars,
+}: {
+  readonly data: FuturesDetailResponse
+  readonly period: Period
+  readonly longBars: FuturesBar[] | null
+}) {
   const bars = useMemo(() => toBars(data.bars), [data.bars])
-  const weekly = useMemo(
-    () => (period === 'week' || period === 'month' ? resampleBars(bars, period === 'week' ? 'week' : 'month') : []),
-    [bars, period],
-  )
+  const weekly = useMemo(() => {
+    if (period !== 'week' && period !== 'month') return []
+    // 长窗口到货前先用默认窗口顶上，避免切周期时图表空白；到货后自动换成 1200 根。
+    const source = longBars && longBars.length > bars.length ? longBars : data.bars
+    return resampleBars(toBars(source), period === 'week' ? 'week' : 'month')
+  }, [data.bars, longBars, bars.length, period])
 
   if (period === 'intraday') {
-    if (data.meta.kind === 'nf') {
-      const rows: IntradayRow[] = data.intraday.map(toIntradayRow)
-      if (rows.length === 0) return <Empty text="当前无分时数据（非交易时段或上游暂不可用）" />
-      return <IntradayChart rows={rows} prevClose={data.quote.prev} height={460} />
-    }
-    return <PriceLine points={data.intraday} prev={data.quote.prev} />
+    const rows: IntradayRow[] = data.intraday.map(toIntradayRow)
+    if (rows.length === 0) return <Empty text="当前无分时数据（非交易时段或上游暂不可用）" />
+    // 国内有分时成交量、外盘没有；上游没有的能力不放空格子。
+    return (
+      <IntradayChart
+        rows={rows}
+        prevClose={data.quote.prev}
+        height={560}
+        subs={data.meta.kind === 'nf' ? ['MACDFS', '分时量'] : ['MACDFS']}
+        timeAxis="auto"
+      />
+    )
   }
   if (period === 'daily') {
     if (bars.length === 0) return <Empty text="日 K 暂不可用" />
-    return <CandleChart bars={bars} height={460} />
+    return <CandleChart bars={bars} height={460} showVolume={data.meta.kind === 'nf'} />
   }
   if (weekly.length === 0) return <Empty text="日 K 暂不可用" />
-  return <CandleChart bars={weekly} height={460} dateFormat="ym" />
+  return <CandleChart bars={weekly} height={460} dateFormat="ym" showVolume={data.meta.kind === 'nf'} />
 }
 
 function Empty({ text }: { readonly text: string }) {
   return <div className="h-[460px] flex items-center justify-center text-label text-ink-3">{text}</div>
-}
-
-/** 外盘分时：只有价格，画价格线与昨收基线；不画均价（上游无成交量）。 */
-function PriceLine({ points, prev }: { readonly points: FuturesMinute[]; readonly prev: number | null }) {
-  if (points.length < 2) return <Empty text="当前无分时数据（非交易时段或上游暂不可用）" />
-  const width = 900
-  const height = 420
-  const values = points.map((p) => p.price)
-  const all = prev !== null ? [...values, prev] : values
-  const lo = Math.min(...all)
-  const hi = Math.max(...all)
-  const pad = (hi - lo) * 0.08 || hi * 0.002
-  const top = hi + pad
-  const bottom = lo - pad
-  const x = (i: number) => (i / (points.length - 1)) * (width - 20) + 10
-  const y = (v: number) => 10 + ((top - v) / (top - bottom || 1)) * (height - 20)
-  const line = points.map((p, i) => `${x(i).toFixed(1)},${y(p.price).toFixed(1)}`).join(' ')
-  const last = points[points.length - 1]
-  const up = prev === null || last.price >= prev
-  return (
-    <div className="w-full">
-      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-[460px]" preserveAspectRatio="none" role="img" aria-label="外盘分时价格线">
-        {prev !== null ? (
-          <line x1={10} x2={width - 10} y1={y(prev)} y2={y(prev)} stroke="currentColor" strokeDasharray="4 4" className="text-ink-3" />
-        ) : null}
-        <polyline points={line} fill="none" strokeWidth={2} className={up ? 'text-up' : 'text-down'} stroke="currentColor" />
-      </svg>
-      <p className="text-label text-ink-3 px-3">
-        外盘分时仅含价格（上游无成交量，不计算均价）· 虚线为{prev !== null ? '昨收' : '基线'} · 末点 {last.time} {fmtNum(last.price, 2)}
-      </p>
-    </div>
-  )
 }
 
 /** 后端 FuturesBar 与前端 Bar 的字段一致；外盘 成交量/成交额 为 null，CandleChart 不读成交额，仅此处做类型收窄。 */
@@ -269,12 +261,17 @@ function toBars(rows: FuturesBar[]): Bar[] {
   return rows as unknown as Bar[]
 }
 
+/**
+ * 新浪期货分时：``avg`` 是上游按整个时段累计的均价，直接透传给图表。
+ * 上游第 5 列是持仓量而非累计成交量，因此 ``累计量`` 置 null，不冒充成当日累计量。
+ */
 function toIntradayRow(point: FuturesMinute): IntradayRow {
   return {
     时间: point.time,
     价格: point.price,
-    累计量: point.cum_volume ?? 0,
-    成交量: point.volume ?? 0,
+    累计量: null,
+    成交量: point.volume,
+    均价: point.avg,
   }
 }
 

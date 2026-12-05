@@ -21,15 +21,33 @@ QUOTE_TTL = 30
 HISTORY_TTL = 300
 
 
+def _global_indices_ttl() -> float:
+    """全球指数快照 TTL：按各市场交易时段取最近的过期时间。
+
+    有市场在交易 → 60 秒（每分钟刷新）；全部收盘 / 休市 → 到下一交易日开盘
+    （收盘数据保存到下次开盘，不频繁拉取）。手动刷新按钮会强清缓存。
+    """
+    import time
+    try:
+        from sts.core.global_calendar import global_status
+        nearest = min(float(v["expiry"]) for v in global_status().values())
+        return max(1.0, nearest - time.time())
+    except Exception:  # noqa: BLE001 - 日历异常时退回短 TTL
+        return float(QUOTE_TTL)
+
+
 # ---------------------------------------------------------------------------
 # 全球 / A 股大盘
 # ---------------------------------------------------------------------------
 @router.get("/market/indices")
 def indices(group: str | None = Query(None, description="A股 / 港股 / 美股 / 欧洲 / 亚太")) -> dict[str, Any]:
-    """全球主要指数快照 + 涨跌家数统计（S2 指数卡与广度条）。"""
+    """全球主要指数快照 + 涨跌家数统计（S2 指数卡与广度条）。
+
+    缓存过期按各市场交易时段计算：交易时段 60 秒；全部收盘后保存到下一开盘。
+    """
     from sts.data.global_market import board_breadth, load_indices
 
-    rows = cached("indices", QUOTE_TTL, load_indices) or []
+    rows = cached("indices", _global_indices_ttl(), load_indices) or []
     if group:
         rows = [r for r in rows if str(r.get("group")) == group]
     stat = board_breadth(rows)
@@ -193,10 +211,12 @@ def index_trend(
             f"index-trend:{code}:{days}",
             HISTORY_TTL,
             lambda target=code: load_index_trend(target, days),
+            failed=lambda value: not value,  # 空结果短缓存，限流恢复后尽快重试
+            fail_ttl=30,
         ) or []
         for code in wanted
     }
-    return clean({"trends": trends, "days": days, "source": "腾讯"})
+    return clean({"trends": trends, "days": days, "source": "腾讯 / 新浪（自动降级）"})
 
 
 @router.get("/market/commodity-trend")

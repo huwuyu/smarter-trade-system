@@ -199,3 +199,43 @@ class IndexCardFieldsTest(unittest.TestCase):
         first = rows[0]
         self.assertEqual(first["code"], "sh000001")
         self.assertAlmostEqual(first["amount"], 72871992 * 10_000)
+
+
+class IndexTrendRoutingTest(unittest.TestCase):
+    """指数日线按代码路由到不同数据源，并做脏数据清洗。"""
+
+    def setUp(self):
+        gm.load_index_trend.clear()
+
+    def test_us_routes_to_dotted_tencent_code(self):
+        with mock.patch.object(gm, "_tencent_daily", return_value=[10.0, 11.0]) as tc:
+            self.assertEqual(gm.load_index_trend("usDJI", 20), [10.0, 11.0])
+        tc.assert_called_once_with("us.DJI", 20)
+
+    def test_us_falls_back_to_sina_when_tencent_empty(self):
+        with mock.patch.object(gm, "_tencent_daily", return_value=[]), \
+             mock.patch.object(gm, "_sina_us_daily", return_value=[8.0, 9.0]) as sina:
+            self.assertEqual(gm.load_index_trend("usINX", 20), [8.0, 9.0])
+        sina.assert_called_once_with(".INX", 20)
+
+    def test_europe_japan_route_to_sina_global(self):
+        with mock.patch.object(gm, "_sina_global_daily", return_value=[1.0, 2.0]) as sina:
+            self.assertEqual(gm.load_index_trend("int_ftse", 20), [1.0, 2.0])
+        sina.assert_called_once_with("UKX", 20)
+
+    def test_a_share_falls_back_to_sina_when_tencent_fails(self):
+        with mock.patch.object(gm, "_tencent_daily", side_effect=ValueError("WAF")), \
+             mock.patch.object(gm, "_sina_zh_daily", return_value=[3.0, 4.0]) as sina:
+            self.assertEqual(gm.load_index_trend("sh000001", 20), [3.0, 4.0])
+        sina.assert_called_once_with("sh000001", 20)
+
+    def test_clean_closes_drops_spikes_and_limits_days(self):
+        values = [float(i) for i in range(25)] + [999.0, 24.0]
+        # 末 20 个为 7..24 + 脏点 999（剔除）+ 24（保留）
+        self.assertEqual(gm._clean_closes(values, 20), [float(i) for i in range(7, 25)] + [24.0])
+
+    def test_hk_falls_back_to_sina_when_tencent_fails(self):
+        with mock.patch.object(gm, "_tencent_daily", side_effect=ValueError("WAF")), \
+             mock.patch.object(gm, "_sina_hk_daily", return_value=[5.0, 6.0]) as sina:
+            self.assertEqual(gm.load_index_trend("hkHSI", 20), [5.0, 6.0])
+        sina.assert_called_once_with("HSI", 20)
